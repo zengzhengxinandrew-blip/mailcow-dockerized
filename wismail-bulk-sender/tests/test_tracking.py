@@ -302,7 +302,7 @@ class TrackingTests(unittest.TestCase):
 
     def test_existing_batch_table_migrates_without_losing_rows(self):
         old_path = os.path.join(self.temp.name, "old.sqlite3")
-        with sqlite3.connect(old_path) as db:
+        with sqlite3.connect(old_path, factory=core.ClosingConnection) as db:
             db.execute("""CREATE TABLE batches (id INTEGER PRIMARY KEY, owner_email TEXT NOT NULL,
                 name TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL,
                 start_at TEXT, interval_seconds INTEGER)""")

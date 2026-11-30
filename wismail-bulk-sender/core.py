@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -58,8 +58,17 @@ def parse_iso(value):
     return dt.datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
 
 
+class ClosingConnection(sqlite3.Connection):
+    """Commit or roll back, then release the file handle on context exit."""
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 def connect(path):
-    conn = sqlite3.connect(path, timeout=30)
+    conn = sqlite3.connect(path, timeout=30, factory=ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
@@ -933,11 +942,13 @@ def send_template_test(path, owner_email, template_id, contact_id, recipient, se
         detail = _smtp_submit(row, account)
         status = "submitted"
     except Exception as exc:
-        status = "failed"
+        status = "needs_review" if _smtp_result_uncertain(exc, _smtp_failure_code(exc)) else "failed"
         detail = str(exc).replace(account["SMTP_PASSWORD"], "[redacted]")[:300]
     with connect(path) as db:
         db.execute("INSERT INTO template_test_logs(template_id,owner_email,recipient_email,status,detail,created_at) VALUES (?,?,?,?,?,?)",
                    (template_id, owner_email, recipient, status, detail, iso(utcnow())))
+    if status == "needs_review":
+        raise ValueError("测试邮件提交结果不确定，请核对发件箱及收件状态，避免重复发送")
     if status == "failed":
         raise ValueError("测试邮件提交失败，请查看测试记录")
     return detail
@@ -1257,7 +1268,7 @@ def parse_contacts_upload(filename, data):
     return contacts
 
 
-def save_contact(path, owner_email, item, merge_existing=False):
+def _save_contact(db, owner_email, item, merge_existing=False):
     address = str(item.get("email", "")).strip().lower()
     if not EMAIL_RE.fullmatch(address) or len(address) > 254:
         raise ValueError("联系人邮箱无效")
@@ -1266,35 +1277,40 @@ def save_contact(path, owner_email, item, merge_existing=False):
               for i in range(1, 11) if item.get("custom_" + str(i))}
     categories = [name.strip()[:80] for name in re.split(r"[,，;；]", str(item.get("categories", ""))) if name.strip()]
     now = iso(utcnow())
-    with connect(path) as db:
-        existing = db.execute("SELECT * FROM contacts WHERE owner_email=? AND email=?", (owner_email, address)).fetchone()
-        if existing and merge_existing:
-            fields = {key: fields[key] or existing[key] for key in fields}
-            custom = {**json.loads(existing["custom_json"]), **custom}
-        values = (fields["name"], fields["gender"], fields["birthday"], fields["phone"], fields["region"],
-                  json.dumps(custom, ensure_ascii=False))
-        if existing:
-            contact_id = existing["id"]
-            db.execute("""UPDATE contacts SET name=?,gender=?,birthday=?,phone=?,region=?,custom_json=?,updated_at=?
-                          WHERE id=?""", values + (now, contact_id))
-        else:
-            contact_id = db.execute("""INSERT INTO contacts(owner_email,email,name,gender,birthday,phone,region,custom_json,created_at,updated_at)
-                                      VALUES (?,?,?,?,?,?,?,?,?,?)""", (owner_email, address) + values + (now, now)).lastrowid
-        suppression = db.execute("SELECT reason FROM suppressions WHERE recipient_email=? AND owner_email IN (?, '*') LIMIT 1",
-                                 (address, owner_email)).fetchone()
-        if suppression:
-            db.execute("""UPDATE contacts SET status='unsubscribed',status_reason=?
-                          WHERE id=? AND status='subscribed'""", (suppression["reason"], contact_id))
-        for name in dict.fromkeys(categories):
-            db.execute("INSERT OR IGNORE INTO contact_categories(owner_email,name) VALUES (?,?)", (owner_email, name))
-            category_id = db.execute("SELECT id FROM contact_categories WHERE owner_email=? AND name=?", (owner_email, name)).fetchone()["id"]
-            db.execute("INSERT OR IGNORE INTO contact_category_links(contact_id,category_id) VALUES (?,?)", (contact_id, category_id))
+    existing = db.execute("SELECT * FROM contacts WHERE owner_email=? AND email=?", (owner_email, address)).fetchone()
+    if existing and merge_existing:
+        fields = {key: fields[key] or existing[key] for key in fields}
+        custom = {**json.loads(existing["custom_json"]), **custom}
+    values = (fields["name"], fields["gender"], fields["birthday"], fields["phone"], fields["region"],
+              json.dumps(custom, ensure_ascii=False))
+    if existing:
+        contact_id = existing["id"]
+        db.execute("""UPDATE contacts SET name=?,gender=?,birthday=?,phone=?,region=?,custom_json=?,updated_at=?
+                      WHERE id=?""", values + (now, contact_id))
+    else:
+        contact_id = db.execute("""INSERT INTO contacts(owner_email,email,name,gender,birthday,phone,region,custom_json,created_at,updated_at)
+                                  VALUES (?,?,?,?,?,?,?,?,?,?)""", (owner_email, address) + values + (now, now)).lastrowid
+    suppression = db.execute("SELECT reason FROM suppressions WHERE recipient_email=? AND owner_email IN (?, '*') LIMIT 1",
+                             (address, owner_email)).fetchone()
+    if suppression:
+        db.execute("""UPDATE contacts SET status='unsubscribed',status_reason=?
+                      WHERE id=? AND status='subscribed'""", (suppression["reason"], contact_id))
+    for name in dict.fromkeys(categories):
+        db.execute("INSERT OR IGNORE INTO contact_categories(owner_email,name) VALUES (?,?)", (owner_email, name))
+        category_id = db.execute("SELECT id FROM contact_categories WHERE owner_email=? AND name=?", (owner_email, name)).fetchone()["id"]
+        db.execute("INSERT OR IGNORE INTO contact_category_links(contact_id,category_id) VALUES (?,?)", (contact_id, category_id))
     return contact_id
 
 
+def save_contact(path, owner_email, item, merge_existing=False):
+    with connect(path) as db:
+        return _save_contact(db, owner_email, item, merge_existing)
+
+
 def import_contacts(path, owner_email, contacts):
-    for item in contacts:
-        save_contact(path, owner_email, item, merge_existing=True)
+    with connect(path) as db:
+        for item in contacts:
+            _save_contact(db, owner_email, item, merge_existing=True)
     return len(contacts)
 
 
@@ -1823,11 +1839,33 @@ def schedule_batch(path, batch_id, start_local, interval_seconds, offset_hours=8
                    (iso(start), interval_seconds, int(bool(track_open)), int(bool(track_click)), reply_to, hourly_limit, batch_id))
 
 
-def set_batch_state(path, batch_id, state):
+def _sender_allowed(db, owner_email, sender_email, account):
+    sender_email = str(sender_email or "").lower()
+    return (not sender_email or sender_email == account["SMTP_FROM"].lower() or
+            bool(db.execute("SELECT 1 FROM sender_aliases WHERE owner_email=? AND alias_email=?",
+                            (owner_email, sender_email)).fetchone()))
+
+
+def set_batch_state(path, batch_id, state, settings=None):
     if state not in ("paused", "active"):
         raise ValueError("无效状态")
     expected = "active" if state == "paused" else "paused"
     with connect(path) as db:
+        if state == "active" and settings is not None:
+            batch = db.execute("SELECT owner_email FROM batches WHERE id=? AND state=?",
+                               (batch_id, expected)).fetchone()
+            if not batch:
+                raise ValueError("无法切换这个批次的状态")
+            try:
+                account = mailbox_settings(path, batch["owner_email"], settings)
+            except (InvalidToken, ValueError, UnicodeError):
+                account = None
+            if not account or not all(account.get(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")):
+                raise ValueError("发件授权无法读取，请重新保存应用密码后再继续")
+            senders = db.execute("SELECT DISTINCT sender_email FROM messages WHERE batch_id=? AND status='queued'",
+                                 (batch_id,)).fetchall()
+            if any(not _sender_allowed(db, batch["owner_email"], row[0], account) for row in senders):
+                raise ValueError("批次中有已撤销的代发地址，请重新验证后再继续")
         changed = db.execute("UPDATE batches SET state=? WHERE id=? AND state=?", (state, batch_id, expected)).rowcount
         if not changed:
             raise ValueError("无法切换这个批次的状态")
@@ -2012,6 +2050,21 @@ def record_tracking_event(path, message_id, kind, user_agent=""):
     return True
 
 
+def _smtp_failure_code(exc):
+    code = getattr(exc, "smtp_code", None)
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        response = next(iter(exc.recipients.values()), None)
+        code = response[0] if response else None
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _smtp_result_uncertain(exc, code):
+    return code is None and not isinstance(exc, smtplib.SMTPRecipientsRefused)
+
+
 def _smtp_submit(row, settings):
     sender = (row["sender_email"] if "sender_email" in row.keys() and row["sender_email"]
               else settings["SMTP_FROM"])
@@ -2101,9 +2154,23 @@ def dispatch_one(path, settings):
                 owner = candidate["owner_email"]
                 if owner in blocked_owners:
                     continue
-                account = mailbox_settings(path, owner, settings)
+                try:
+                    account = mailbox_settings(path, owner, settings)
+                except (InvalidToken, ValueError, UnicodeError):
+                    account = None
                 if not account or not all(account.get(key) for key in ("SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")):
+                    reason = "发件授权无法读取，请重新保存应用密码后再继续"
+                    db.execute("""UPDATE messages SET last_error=? WHERE status='queued' AND batch_id IN
+                                  (SELECT id FROM batches WHERE owner_email=? AND state='active')""", (reason, owner))
+                    db.execute("UPDATE batches SET state='paused' WHERE owner_email=? AND state='active'", (owner,))
                     blocked_owners.add(owner)
+                    continue
+                if not _sender_allowed(db, owner, candidate["sender_email"], account):
+                    reason = "代发地址授权已撤销；请重新验证后再继续"
+                    db.execute("UPDATE batches SET state='paused' WHERE id=?", (candidate["batch_id"],))
+                    db.execute("UPDATE messages SET last_error=? WHERE batch_id=? AND status='queued'",
+                               (reason, candidate["batch_id"]))
+                    capped_batches.add(candidate["batch_id"])
                     continue
                 last = db.execute("""SELECT MAX(m.last_attempt_at) AS value FROM messages m
                                      JOIN batches b ON b.id=m.batch_id WHERE b.owner_email=?""", (owner,)).fetchone()["value"]
@@ -2111,20 +2178,25 @@ def dispatch_one(path, settings):
                     blocked_owners.add(owner)
                     continue
                 sent_today = db.execute("""SELECT COUNT(*) AS n FROM messages m JOIN batches b ON b.id=m.batch_id
-                                           WHERE b.owner_email=? AND m.submitted_at>=?""", (owner, iso(day_start))).fetchone()["n"]
+                                           WHERE b.owner_email=? AND (m.submitted_at>=? OR
+                                           (m.status='needs_review' AND m.last_attempt_at>=?))""",
+                                        (owner, iso(day_start), iso(day_start))).fetchone()["n"]
                 if sent_today >= int(settings.get("DAILY_LIMIT", 100)):
                     blocked_owners.add(owner)
                     continue
                 hour_start = iso(now - dt.timedelta(hours=1))
                 sent_hour = db.execute("""SELECT COUNT(*) AS n FROM messages m JOIN batches b ON b.id=m.batch_id
-                                          WHERE b.owner_email=? AND m.submitted_at>=?""", (owner, hour_start)).fetchone()["n"]
+                                          WHERE b.owner_email=? AND (m.submitted_at>=? OR
+                                          (m.status='needs_review' AND m.last_attempt_at>=?))""",
+                                       (owner, hour_start, hour_start)).fetchone()["n"]
                 if sent_hour >= int(settings.get("HOURLY_LIMIT", 20)):
                     blocked_owners.add(owner)
                     continue
                 if candidate["hourly_limit"] is not None:
                     sent_batch_hour = db.execute("""SELECT COUNT(*) AS n FROM messages
-                                                    WHERE batch_id=? AND submitted_at>=?""",
-                                                 (candidate["batch_id"], hour_start)).fetchone()["n"]
+                                                    WHERE batch_id=? AND (submitted_at>=? OR
+                                                    (status='needs_review' AND last_attempt_at>=?))""",
+                                                 (candidate["batch_id"], hour_start, hour_start)).fetchone()["n"]
                     if sent_batch_hour >= candidate["hourly_limit"]:
                         capped_batches.add(candidate["batch_id"])
                         continue
@@ -2140,15 +2212,8 @@ def dispatch_one(path, settings):
     try:
         message_id = _smtp_submit(row, sender_settings)
     except Exception as exc:
-        code = getattr(exc, "smtp_code", None)
-        if isinstance(exc, smtplib.SMTPRecipientsRefused):
-            response = list(exc.recipients.values())[0]
-            code = response[0] if response else None
-        try:
-            code = int(code) if code is not None else None
-        except (TypeError, ValueError):
-            code = None
-        uncertain = code is None and not isinstance(exc, smtplib.SMTPRecipientsRefused)
+        code = _smtp_failure_code(exc)
+        uncertain = _smtp_result_uncertain(exc, code)
         retry = code is not None and 400 <= code < 500 and row["attempt_count"] + 1 < 3
         next_at = iso(now + dt.timedelta(minutes=10 * (row["attempt_count"] + 1))) if retry else None
         error = str(exc).replace(sender_settings.get("SMTP_PASSWORD", "\0"), "[redacted]")[:500]

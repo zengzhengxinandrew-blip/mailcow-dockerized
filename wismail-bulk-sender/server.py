@@ -469,7 +469,8 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
     version_html = ''.join('<a href="/templates?id={}&version={}">v{} · {}</a> '.format(selected_id, row["version"], row["version"], local_time(row["created_at"])) for row in versions)
     contact_options = ''.join('<option value="{}" {}>{}</option>'.format(row["id"], 'selected' if preview_contact_id == row["id"] else '', h(row["email"])) for row in contacts)
     category_options = ''.join('<option value="{0}">{0}</option>'.format(h(row["name"])) for row in categories)
-    test_logs = ''.join('<li>{} · {}</li>'.format(local_time(row["created_at"]), h(row["status"])) for row in tests)
+    test_logs = ''.join('<li>{} · {}</li>'.format(local_time(row["created_at"]),
+                                                h(STATUS.get(row["status"], row["status"]))) for row in tests)
     account = mailbox_settings(DB_PATH, user, SETTINGS)
     test_recipient = account.get("SMTP_FROM", "") if account else (user if "@" in user else "")
     current_version = bool(selected and versions and selected["version"] == versions[0]["version"])
@@ -1620,7 +1621,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "pause":
                 set_batch_state(DB_PATH, batch_id, "paused")
             elif action == "resume":
-                set_batch_state(DB_PATH, batch_id, "active")
+                set_batch_state(DB_PATH, batch_id, "active", SETTINGS)
             else:
                 cancel_batch(DB_PATH, batch_id)
             self._redirect("/batches/{}".format(batch_id))

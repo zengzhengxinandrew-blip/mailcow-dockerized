@@ -16,6 +16,16 @@ class ContactTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_import_rolls_back_all_contacts_when_later_row_is_invalid(self):
+        with self.assertRaises(ValueError):
+            core.import_contacts(self.path, "owner@example.test", [
+                {"email": "first@example.test", "name": "First"},
+                {"email": "invalid-address", "name": "Broken"},
+            ])
+        with core.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM contacts WHERE owner_email=?",
+                                        ("owner@example.test",)).fetchone()[0], 0)
+
     def test_import_merges_without_resubscribing(self):
         data = "邮箱,姓名,分类,变量1\nBuyer@Example.com,李先生,德国客户,工业\n".encode()
         items = core.parse_contacts_upload("contacts.csv", data)
@@ -224,7 +234,7 @@ class ContactTests(unittest.TestCase):
 
     def test_existing_contact_table_adds_merge_column_without_losing_rows(self):
         old_path = os.path.join(self.temp.name, "old-contacts.sqlite3")
-        with sqlite3.connect(old_path) as db:
+        with sqlite3.connect(old_path, factory=core.ClosingConnection) as db:
             db.execute("""CREATE TABLE contacts (id INTEGER PRIMARY KEY,owner_email TEXT NOT NULL,email TEXT NOT NULL,
                          name TEXT NOT NULL DEFAULT '',gender TEXT NOT NULL DEFAULT '',birthday TEXT NOT NULL DEFAULT '',
                          phone TEXT NOT NULL DEFAULT '',region TEXT NOT NULL DEFAULT '',custom_json TEXT NOT NULL DEFAULT '{}',

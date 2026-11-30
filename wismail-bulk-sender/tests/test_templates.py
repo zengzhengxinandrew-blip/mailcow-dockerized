@@ -329,7 +329,7 @@ class TemplateTests(unittest.TestCase):
 
     def test_existing_database_gets_html_column(self):
         old_path = os.path.join(self.temp.name, "old.sqlite3")
-        with sqlite3.connect(old_path) as db:
+        with sqlite3.connect(old_path, factory=core.ClosingConnection) as db:
             db.execute("""CREATE TABLE messages (id INTEGER PRIMARY KEY, batch_id INTEGER, row_number INTEGER,
                 recipient_email TEXT, subject TEXT, body TEXT, status TEXT, scheduled_at TEXT,
                 next_attempt_at TEXT, attempt_count INTEGER, last_attempt_at TEXT, submitted_at TEXT,

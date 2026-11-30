@@ -348,7 +348,7 @@ class CampaignTests(unittest.TestCase):
 
     def test_existing_v1_database_is_migrated(self):
         old_path = os.path.join(self.temp.name, "old.sqlite3")
-        with sqlite3.connect(old_path) as db:
+        with sqlite3.connect(old_path, factory=core.ClosingConnection) as db:
             db.execute("CREATE TABLE batches (id INTEGER PRIMARY KEY,name TEXT NOT NULL,state TEXT NOT NULL,created_at TEXT NOT NULL,start_at TEXT,interval_seconds INTEGER)")
             db.execute("INSERT INTO batches(id,name,state,created_at) VALUES (1,'旧批次','draft','2026-11-10T00:00:00+00:00')")
             db.execute("CREATE TABLE suppressions (recipient_email TEXT PRIMARY KEY,reason TEXT NOT NULL,created_at TEXT NOT NULL)")

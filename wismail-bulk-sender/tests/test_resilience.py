@@ -10,6 +10,7 @@ from unittest import mock
 
 import core
 import server
+from cryptography.fernet import Fernet
 
 
 SETTINGS = {
@@ -70,6 +71,83 @@ class ResilienceTests(unittest.TestCase):
             row = db.execute("SELECT status,next_attempt_at FROM messages WHERE batch_id=?", (batch,)).fetchone()
             self.assertEqual(row["status"], "queued")
             self.assertIsNotNone(row["next_attempt_at"])
+
+    def test_template_test_with_lost_smtp_reply_is_marked_uncertain(self):
+        owner = "__legacy_admin__"
+        contact_id = core.save_contact(self.path, owner, {"email": "buyer@example.test"})
+        template_id, _ = core.save_template(self.path, owner, "Test", "Subject", "Body")
+        with mock.patch.object(core, "_smtp_submit", side_effect=smtplib.SMTPServerDisconnected("lost after DATA")):
+            with self.assertRaisesRegex(ValueError, "核对"):
+                core.send_template_test(self.path, owner, template_id, contact_id,
+                                        SETTINGS["SMTP_FROM"], SETTINGS)
+        with core.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status FROM template_test_logs").fetchone()[0], "needs_review")
+
+    def test_removed_sender_alias_cannot_resume_or_send(self):
+        owner, alias = "sender@example.test", "sales@example.test"
+        key = Fernet.generate_key().decode("ascii")
+        settings = dict(SETTINGS, CREDENTIAL_KEY=key)
+        core.save_mailbox_auth(self.path, owner, "secret", "", key)
+        with core.connect(self.path) as db:
+            db.execute("INSERT INTO sender_aliases(owner_email,alias_email,verified_at) VALUES (?,?,?)",
+                       (owner, alias, core.iso(core.utcnow())))
+        batch = core.create_draft(self.path, "alias", [(1, "buyer@example.test", "Subject", "Body")], owner)
+        core.schedule_batch(self.path, batch, "now", 60, sender_email=owner, sender_emails=[alias])
+        core.remove_sender_alias(self.path, owner, alias)
+        with self.assertRaisesRegex(ValueError, "代发"):
+            core.set_batch_state(self.path, batch, "active", settings)
+        with core.connect(self.path) as db:
+            db.execute("UPDATE batches SET state='active' WHERE id=?", (batch,))
+            db.execute("UPDATE messages SET next_attempt_at=? WHERE batch_id=?",
+                       (core.iso(core.utcnow() - dt.timedelta(seconds=5)), batch))
+        with mock.patch.object(core, "_smtp_submit") as submit:
+            self.assertFalse(core.dispatch_one(self.path, settings))
+            submit.assert_not_called()
+        with core.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT state FROM batches WHERE id=?", (batch,)).fetchone()[0], "paused")
+
+    def test_corrupt_account_does_not_block_other_owner(self):
+        key = Fernet.generate_key().decode("ascii")
+        settings = dict(SETTINGS, CREDENTIAL_KEY=key)
+        owners = ("alice@example.test", "bob@example.test")
+        batches = []
+        for owner in owners:
+            core.save_mailbox_auth(self.path, owner, "secret", "", key)
+            batch = core.create_draft(self.path, owner, [(1, "buyer@example.test", "Subject", "Body")], owner)
+            core.schedule_batch(self.path, batch, "now", 60, sender_email=owner)
+            batches.append(batch)
+        with core.connect(self.path) as db:
+            db.execute("UPDATE mailbox_auth SET smtp_password_enc='corrupt' WHERE owner_email=?", (owners[0],))
+            db.execute("UPDATE messages SET next_attempt_at=?", (core.iso(core.utcnow() - dt.timedelta(seconds=5)),))
+        with mock.patch.object(core, "_smtp_submit", return_value="<bob@example.test>") as submit:
+            self.assertTrue(core.dispatch_one(self.path, settings))
+            self.assertEqual(submit.call_args[0][0]["owner_email"], owners[1])
+        with core.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT state FROM batches WHERE id=?", (batches[0],)).fetchone()[0], "paused")
+            self.assertEqual(db.execute("SELECT status FROM messages WHERE batch_id=?", (batches[1],)).fetchone()[0], "submitted")
+
+    def assert_uncertain_submission_consumes_capacity(self, limit):
+        batch = core.create_draft(self.path, "uncertain", [
+            (1, "one@example.test", "Subject", "Body"),
+            (2, "two@example.test", "Subject", "Body")])
+        core.schedule_batch(self.path, batch, "now", 60)
+        now = core.utcnow()
+        with core.connect(self.path) as db:
+            db.execute("UPDATE messages SET next_attempt_at=?", (core.iso(now - dt.timedelta(seconds=5)),))
+        settings = dict(SETTINGS, DAILY_LIMIT="1" if limit == "daily" else "100",
+                        HOURLY_LIMIT="1" if limit == "hourly" else "20")
+        with mock.patch.object(core, "utcnow", return_value=now) as clock, \
+                mock.patch.object(core, "_smtp_submit", side_effect=smtplib.SMTPServerDisconnected("lost")) as submit:
+            self.assertTrue(core.dispatch_one(self.path, settings))
+            clock.return_value = now + dt.timedelta(seconds=2)
+            self.assertFalse(core.dispatch_one(self.path, settings))
+            submit.assert_called_once()
+
+    def test_uncertain_submission_consumes_daily_capacity(self):
+        self.assert_uncertain_submission_consumes_capacity("daily")
+
+    def test_uncertain_submission_consumes_hourly_capacity(self):
+        self.assert_uncertain_submission_consumes_capacity("hourly")
 
     def test_imap_failed_uid_is_retried_and_uidvalidity_reset_is_safe(self):
         class FakeImap:
