@@ -100,6 +100,27 @@ class TemplateMediaTests(unittest.TestCase):
         self.assertIsNone(image_store.get_public_image(self.db_path, image["id"]))
         image_store.upload(self.db_path, "a@example.test", "again.gif", GIF, settings)
 
+    def test_image_file_is_restored_if_database_delete_rolls_back(self):
+        image = image_store.upload(self.db_path, "a@example.test", "photo.gif", GIF, SETTINGS)
+
+        class FailedCommit:
+            def __init__(self, path):
+                self.db = core.connect(path)
+
+            def __enter__(self):
+                return self.db
+
+            def __exit__(self, *_args):
+                self.db.rollback()
+                self.db.close()
+                raise sqlite3.OperationalError("simulated commit failure")
+
+        with mock.patch.object(image_store, "connect", side_effect=FailedCommit):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "commit failure"):
+                image_store.delete(self.db_path, "a@example.test", image["id"])
+        self.assertEqual(image_store.get_public_image(self.db_path, image["id"]), ("image/gif", GIF))
+        self.assertEqual(image_store.usage(self.db_path, "a@example.test")["count"], 1)
+
     def test_generated_plain_text_and_image_are_in_email_alternatives(self):
         image = image_store.upload(self.db_path, "a@example.test", "photo.gif", GIF, SETTINGS)
         rich = '<p>产品介绍</p><img src="{}" alt="产品照片" width="600">'.format(image["url"])

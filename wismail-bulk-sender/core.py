@@ -780,7 +780,7 @@ def save_template(path, owner_email, name, subject, body_text, body_html="", tem
     with connect(path) as db:
         db.execute("BEGIN IMMEDIATE")
         from image_store import validate_owned_images
-        validate_owned_images(path, owner_email, body_html, db)
+        validate_owned_images(db, owner_email, body_html)
         if template_id:
             row = db.execute("SELECT id FROM templates WHERE id=? AND owner_email=?", (template_id, owner_email)).fetchone()
             if not row:

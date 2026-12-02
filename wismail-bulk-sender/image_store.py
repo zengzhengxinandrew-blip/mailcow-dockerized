@@ -1,5 +1,6 @@
 """Account-scoped images for HTML mail templates."""
 
+import logging
 import os
 import re
 import secrets
@@ -72,9 +73,9 @@ def upload(db_path, owner, filename, data, settings):
                  if check(data) and extension in (suffix, ".jpeg" if suffix == ".jpg" else suffix)), None)
     if not mime:
         raise ValueError("只接受内容与扩展名一致的 JPG、PNG 或 GIF 图片")
-    public_url("0" * 32, settings)  # Validate the public host before writing a file.
-    os.makedirs(image_dir(db_path), mode=0o700, exist_ok=True)
     image_id = secrets.token_hex(16)
+    url = public_url(image_id, settings)
+    os.makedirs(image_dir(db_path), mode=0o700, exist_ok=True)
     path = image_file(db_path, image_id, mime)
     written = False
     try:
@@ -100,7 +101,7 @@ def upload(db_path, owner, filename, data, settings):
             except FileNotFoundError:
                 pass
         raise
-    return {"id": image_id, "url": public_url(image_id, settings), "bytes": len(data)}
+    return {"id": image_id, "url": url, "bytes": len(data)}
 
 
 def get_public_image(db_path, image_id):
@@ -138,7 +139,7 @@ class _Images(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
-def validate_owned_images(db_path, owner, body_html, db=None):
+def validate_owned_images(db, owner, body_html):
     parser = _Images()
     parser.feed(body_html or "")
     if parser.invalid_address or any(image_id not in body_html for image_id in parser.ids):
@@ -147,11 +148,7 @@ def validate_owned_images(db_path, owner, body_html, db=None):
         return
     query = "SELECT id FROM template_images WHERE owner_email=? AND id IN ({})".format(
         ",".join("?" for _ in parser.ids))
-    if db is None:
-        with connect(db_path) as connection:
-            found = connection.execute(query, (owner, *parser.ids)).fetchall()
-    else:
-        found = db.execute(query, (owner, *parser.ids)).fetchall()
+    found = db.execute(query, (owner, *parser.ids)).fetchall()
     if {row["id"] for row in found} != parser.ids:
         raise ValueError("正文引用了不存在或其他账户的图片")
 
@@ -159,18 +156,33 @@ def validate_owned_images(db_path, owner, body_html, db=None):
 def delete(db_path, owner, image_id):
     if not IMAGE_ID.fullmatch(image_id):
         raise ValueError("图片编号无效")
-    with connect(db_path) as db:
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT mime FROM template_images WHERE id=? AND owner_email=?", (image_id, owner)).fetchone()
-        if not row:
-            raise ValueError("图片不存在或无权删除")
-        used_template = db.execute("""SELECT 1 FROM template_versions v JOIN templates t ON t.id=v.template_id
-                                      WHERE t.owner_email=? AND instr(v.body_html,?)>0 LIMIT 1""", (owner, image_id)).fetchone()
-        used_message = db.execute("""SELECT 1 FROM messages m JOIN batches b ON b.id=m.batch_id
-                                     WHERE b.owner_email=? AND instr(m.body_html,?)>0 LIMIT 1""", (owner, image_id)).fetchone()
-        if used_template or used_message:
-            raise ValueError("图片仍被模板历史版本或发送任务使用，不能永久删除")
-        path = image_file(db_path, image_id, row["mime"])
-        if os.path.exists(path):
-            os.unlink(path)
-        db.execute("DELETE FROM template_images WHERE id=? AND owner_email=?", (image_id, owner))
+    staged_path = None
+    try:
+        with connect(db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT mime FROM template_images WHERE id=? AND owner_email=?", (image_id, owner)).fetchone()
+            if not row:
+                raise ValueError("图片不存在或无权删除")
+            used_template = db.execute("""SELECT 1 FROM template_versions v JOIN templates t ON t.id=v.template_id
+                                          WHERE t.owner_email=? AND instr(v.body_html,?)>0 LIMIT 1""", (owner, image_id)).fetchone()
+            used_message = db.execute("""SELECT 1 FROM messages m JOIN batches b ON b.id=m.batch_id
+                                         WHERE b.owner_email=? AND instr(m.body_html,?)>0 LIMIT 1""", (owner, image_id)).fetchone()
+            if used_template or used_message:
+                raise ValueError("图片仍被模板历史版本或发送任务使用，不能永久删除")
+            path = image_file(db_path, image_id, row["mime"])
+            candidate = path + ".deleting-" + secrets.token_hex(8)
+            try:
+                os.replace(path, candidate)
+                staged_path = candidate
+            except FileNotFoundError:
+                pass
+            db.execute("DELETE FROM template_images WHERE id=? AND owner_email=?", (image_id, owner))
+    except Exception:
+        if staged_path:
+            os.replace(staged_path, path)
+        raise
+    if staged_path:
+        try:
+            os.unlink(staged_path)
+        except OSError:
+            logging.exception("Deleted image left a staged file: %s", staged_path)
