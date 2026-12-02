@@ -2,6 +2,7 @@ import base64
 import csv
 import http.client
 import io
+import json
 import os
 import tempfile
 import threading
@@ -43,6 +44,42 @@ class HttpFlowTests(unittest.TestCase):
         output = (result.status, dict(result.getheaders()), result.read())
         conn.close()
         return output
+
+    def test_template_image_http_upload_public_read_and_delete(self):
+        old_base = server.SETTINGS["OAUTH_BASE_URL"]
+        server.SETTINGS["OAUTH_BASE_URL"] = "https://mail.example.test"
+        picture = base64.b64decode("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=")
+        boundary = b"wismail-image-test"
+        body = (b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n" +
+                server.CSRF_TOKEN.encode() + b"\r\n--" + boundary +
+                b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.gif\"\r\n"
+                b"Content-Type: image/gif\r\n\r\n" + picture + b"\r\n--" + boundary + b"--\r\n")
+        try:
+            self.assertEqual(self.request("POST", "/media/upload", body,
+                                          {"Content-Type": "multipart/form-data; boundary=wismail-image-test",
+                                           "Authorization": ""})[0], 401)
+            self.assertEqual(self.request("POST", "/media/upload",
+                                          body.replace(server.CSRF_TOKEN.encode(), b"invalid-token"),
+                                          {"Content-Type": "multipart/form-data; boundary=wismail-image-test"})[0], 403)
+            status, _, response = self.request("POST", "/media/upload", body,
+                                                {"Content-Type": "multipart/form-data; boundary=wismail-image-test"})
+            self.assertEqual(status, 201, response)
+            image = json.loads(response)
+            self.assertTrue(image["url"].endswith("/media/" + image["id"]))
+            status, headers, content = self.request("GET", "/media/" + image["id"],
+                                                     headers={"Authorization": ""})
+            self.assertEqual((status, content), (200, picture))
+            self.assertEqual(headers["Content-Type"], "image/gif")
+            status, _, page = self.request("GET", "/templates")
+            self.assertEqual(status, 200)
+            self.assertIn(b"photo.gif", page)
+            status, _, _ = self.request("POST", "/media/delete",
+                                        urlencode({"csrf": server.CSRF_TOKEN, "image_id": image["id"]}),
+                                        {"Content-Type": "application/x-www-form-urlencoded"})
+            self.assertEqual(status, 303)
+            self.assertEqual(self.request("GET", "/media/" + image["id"])[0], 404)
+        finally:
+            server.SETTINGS["OAUTH_BASE_URL"] = old_base
 
     def test_contacts_and_public_unsubscribe(self):
         old_secret = server.SETTINGS["SESSION_SECRET"]

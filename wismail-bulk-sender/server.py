@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -33,6 +34,7 @@ from core import (AUTOMATION_EVENTS, SCHEDULE_KINDS, MAX_UPLOAD_BYTES, ImapWorke
 from core import unsubscribe_token, verify_unsubscribe_token
 import oauth_login
 import local_accounts
+import image_store
 from template_xlsx import build_template
 from domain_health import domain_health
 from ses_feedback import confirm_sns_subscription, ses_feedback, verify_sns
@@ -69,6 +71,9 @@ SETTINGS = {
     "OAUTH_REDIRECT_URI": os.getenv("WISMAIL_OAUTH_REDIRECT_URI", ""),
     "SESSION_SECRET": os.getenv("WISMAIL_SESSION_SECRET", ""),
     "URL_PREFIX": URL_PREFIX,
+    "IMAGE_MAX_BYTES": os.getenv("WISMAIL_IMAGE_MAX_BYTES", str(2 * 1024 * 1024)),
+    "IMAGE_MAX_COUNT": os.getenv("WISMAIL_IMAGE_MAX_COUNT", "100"),
+    "IMAGE_TOTAL_BYTES": os.getenv("WISMAIL_IMAGE_TOTAL_BYTES", str(100 * 1024 * 1024)),
 }
 STATUS = {
     "draft": "待确认", "queued": "待发送", "sending": "发送中",
@@ -482,10 +487,12 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
             subject, text, body_html = render_template(selected, contact)
             frame = ''
             if body_html:
+                media_host = urlparse(SETTINGS["OAUTH_BASE_URL"]).netloc
+                image_policy = "data: https://{}".format(media_host) if media_host else "data:"
                 preview_doc = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-                               'img-src data:; style-src \'unsafe-inline\'; form-action \'none\'; '
-                               'base-uri \'none\'">' + body_html)
-                frame = ('<h3>HTML 效果预览</h3><p class="muted">外部图片在预览中不加载；实际邮件显示由收件人的邮箱客户端决定。</p>'
+                               'img-src {}; style-src \'unsafe-inline\'; form-action \'none\'; '
+                               'base-uri \'none\'">'.format(image_policy) + body_html)
+                frame = ('<h3>HTML 效果预览</h3><p class="muted">仅加载本站上传的图片；其他外部图片在预览中不加载。实际邮件显示由收件人的邮箱客户端决定。</p>'
                          '<iframe class="template-preview" title="HTML 效果预览" sandbox="" '
                          'referrerpolicy="no-referrer" loading="lazy" srcdoc="{}"></iframe>').format(h(preview_doc))
             preview = '<section class="panel"><h2>变量预览 · {}</h2><strong>{}</strong><pre>{}</pre>{}<details><summary>HTML 源码预览</summary><pre>{}</pre></details></section>'.format(
@@ -512,21 +519,41 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
 <form method="post" action="/templates/copy">{csrf}<input type="hidden" name="template_id" value="{id}"><input type="hidden" name="version" value="{version}"><label>新模板名称</label><input name="name" maxlength="120" value="{name}" required><button class="button secondary" type="submit">复制模板</button></form></section>'''.format(
             version=selected["version"], csrf=csrf(user), id=selected_id,
             name=h(selected["name"][:116] + "（副本）"))
+    image_limits = image_store.limits(SETTINGS)
+    image_usage = image_store.usage(DB_PATH, user)
+    image_cards = []
+    for item in image_store.list_images(DB_PATH, user):
+        try:
+            image_url = image_store.public_url(item["id"], SETTINGS)
+        except ValueError:
+            image_url = ""
+        image_cards.append('''<li class="image-card"><img src="{url}" alt="" loading="lazy"><div><strong>{name}</strong><small>{size} KB</small></div><button type="button" class="image-insert" data-image-url="{url}" data-image-name="{name}">插入正文</button>
+<form method="post" action="/media/delete">{csrf}<input type="hidden" name="image_id" value="{id}"><button type="submit" class="image-delete">永久删除</button></form></li>'''.format(
+            url=h(image_url), name=h(item["filename"]), size=round(item["size_bytes"] / 1024, 1),
+            csrf=csrf(user), id=item["id"]))
+    image_library = '''<section class="panel image-library"><h2>我的图片库</h2><p class="muted">已用 {count}/{max_count} 张、{used:.1f}/{max_mb:.0f} MB；单张最多 {single_mb:.0f} MB。上传的图片可在正文中重复使用；被模板历史版本或发送任务引用的图片不能永久删除。</p><ul>{cards}</ul></section>'''.format(
+        count=image_usage["count"], max_count=image_limits[1], used=image_usage["bytes"] / 1048576,
+        max_mb=image_limits[2] / 1048576, single_mb=image_limits[0] / 1048576,
+        cards=''.join(image_cards) or '<li class="muted">还没有上传图片。</li>')
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
     content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>邮件模板</h1>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
-<section class="panel"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label>纯文本正文</label><textarea name="body_text" rows="9" required>{text}</textarea><label for="body-html">HTML 正文（可选）</label>
+<section class="panel"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
-<div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button></div><div id="visual-editor" class="visual-editor" contenteditable="true" role="textbox" aria-label="邮件 HTML 正文" aria-multiline="true" data-placeholder="在这里编写邮件正文…"></div><p id="editor-status" class="muted" role="status" aria-live="polite"></p></div>
-<textarea id="body-html" name="body_html" rows="9">{html}</textarea><p class="muted">可视化模式支持基础排版与链接。切换到可视化模式时，不支持的 HTML 标签或属性会被移除；复杂版式请保留源码模式。纯文本正文也需单独填写。</p><p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button></form><p>历史版本：{versions}</p></section>
-{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
+<div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden></div><div id="visual-editor" class="visual-editor" contenteditable="true" role="textbox" aria-label="邮件 HTML 正文" aria-multiline="true" data-placeholder="在这里编写邮件正文…"></div><p id="editor-status" class="muted" role="status" aria-live="polite"></p></div>
+<textarea id="body-html" name="body_html" rows="9">{html}</textarea><p class="muted">可视化模式支持基础排版与链接；复杂版式可使用 HTML 源码。旧模板的纯文本内容会保留。</p>
+<details class="plain-text-details"><summary>预览或修改纯文本版本</summary><p class="muted">邮件会同时发送 HTML 和纯文本；默认根据正文自动生成。手动修改后，编辑 HTML 不会覆盖纯文本。</p><input type="hidden" id="text-mode" name="text_mode" value="{text_mode}"><div class="plain-text-actions"><button type="button" id="text-edit">手动修改纯文本</button><button type="button" id="text-regenerate">重新从正文生成</button><span id="text-mode-status" role="status"></span></div><textarea id="body-text" name="body_text" rows="7" readonly>{text}</textarea></details>
+<p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button></form><p>历史版本：{versions}</p></section>
+{image_library}{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
 <section class="panel"><h2>发送测试</h2><p>这是一次真实 SMTP 提交，只允许发到你自己的发件邮箱。请先核对模板内容和收件邮箱。</p><form method="post" action="/templates/test">{csrf}<input type="hidden" name="template_id" value="{id}">{version_input}<label>测试收件邮箱</label><input type="email" name="recipient" value="{test_recipient}" required><label>用于变量展开的联系人</label><select name="contact_id" required><option value="">请选择</option>{contacts}</select><label><input type="checkbox" name="confirm_test" value="1" required> 我确认发送这一封测试邮件</label><button type="submit" {disabled}>发送测试</button></form><p>最近测试记录：</p><ul>{test_logs}</ul></section><script src="editor.js" defer></script>'''.format(
         alert=alert, list_html=list_html, heading='编辑模板' if selected else '新建模板', csrf=csrf(user),
         campaign_link=('· <a href="/campaigns?template_id={}">按条件创建任务</a>'.format(selected_id)
                        if current_version else ''),
-        id=selected_id or '', editor_default='source' if selected else 'visual',
+        id=selected_id or '', editor_default='source' if selected and selected["body_html"] else 'visual',
+        text_mode=selected["text_mode"] if selected else 'auto',
         name=h(selected["name"] if selected else ''), subject=h(selected["subject"] if selected else ''),
         text=h(selected["body_text"] if selected else ''), html=h(selected["body_html"] if selected else ''),
         versions=version_html, preview=preview, precheck=precheck_html, copy_form=copy_form,
+        image_library=image_library,
         contacts=contact_options, categories=category_options,
         version_input=version_input, disabled='' if selected else 'disabled',
         campaign_disabled='' if current_version else 'disabled',
@@ -898,7 +925,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not extra or "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         if not extra or "Referrer-Policy" not in extra:
@@ -994,6 +1022,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/static.css":
             with open(os.path.join(ROOT, "static.css"), "rb") as stream:
                 self._send(200, stream.read(), "text/css; charset=utf-8")
+            return
+        media_match = re.fullmatch(r"/media/([0-9a-f]{32})", path)
+        if media_match:
+            image = image_store.get_public_image(DB_PATH, media_match.group(1))
+            if image is None:
+                self._send(404, "图片不存在")
+            else:
+                self._send(200, image[1], image[0], {"Referrer-Policy": "no-referrer",
+                                                    "Cache-Control": "public, max-age=31536000, immutable"})
             return
         if SETTINGS["TEAM_ADMIN_EMAIL"] and path in ("/team/login", "/team/activate"):
             self._public_team_page("login" if path == "/team/login" else "activate")
@@ -1361,6 +1398,31 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(form.getfirst("csrf", ""), expected_csrf):
                 self._send(403, "请求校验失败，请刷新页面后重试")
                 return
+            if path == "/media/upload":
+                try:
+                    item = form["file"] if "file" in form else None
+                    if item is None or not getattr(item, "filename", None):
+                        raise ValueError("请选择图片")
+                    max_bytes = image_store.limits(SETTINGS)[0]
+                    result = image_store.upload(DB_PATH, self.current_user, item.filename,
+                                                item.file.read(max_bytes + 1), SETTINGS)
+                    self._send(201, json.dumps(result), "application/json; charset=utf-8")
+                except ValueError as exc:
+                    self._send(400, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                except (OSError, sqlite3.Error):
+                    logging.exception("Image upload failed")
+                    self._send(503, json.dumps({"error": "图片暂时无法保存，请稍后重试"}),
+                               "application/json; charset=utf-8")
+                return
+            if path == "/media/delete":
+                try:
+                    image_store.delete(DB_PATH, self.current_user, form.getfirst("image_id", ""))
+                except (OSError, sqlite3.Error):
+                    logging.exception("Image deletion failed")
+                    self._send(503, templates_page(self.current_user, "图片暂时无法删除，请稍后重试"))
+                    return
+                self._redirect("/templates")
+                return
             if path in ("/team/create", "/team/reset", "/team/disable") and SETTINGS["TEAM_ADMIN_EMAIL"]:
                 if self.login_kind != "oauth" or self.current_user != SETTINGS["TEAM_ADMIN_EMAIL"]:
                     self._send(403, "无权管理子账户")
@@ -1457,7 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/templates/save":
                 template_id, _ = save_template(DB_PATH, self.current_user, form.getfirst("name", ""),
                                                form.getfirst("subject", ""), form.getfirst("body_text", ""),
-                                               form.getfirst("body_html", ""), int(form.getfirst("id", "0") or "0"))
+                                               form.getfirst("body_html", ""), int(form.getfirst("id", "0") or "0"),
+                                               form.getfirst("text_mode", "auto"))
                 self._redirect("/templates?id={}".format(template_id))
                 return
             if path == "/templates/copy":
@@ -1629,7 +1692,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/team/") and SETTINGS["TEAM_ADMIN_EMAIL"]:
                 self._send(400, team_page(self.current_user, message=str(exc)))
                 return
-            if path in ("/templates/save", "/templates/copy", "/templates/test", "/campaigns/from-contacts"):
+            if path in ("/templates/save", "/templates/copy", "/templates/test", "/campaigns/from-contacts", "/media/delete"):
                 self._send(400, templates_page(self.current_user, str(exc)))
                 return
             if path.startswith("/contacts"):
@@ -1683,6 +1746,10 @@ def main():
             tracking_base_url(SETTINGS)
         except ValueError as exc:
             raise SystemExit(str(exc))
+    try:
+        image_store.limits(SETTINGS)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     init_db(DB_PATH)
     if SETTINGS["TEAM_ADMIN_EMAIL"]:
         local_accounts.init_accounts(DB_PATH)

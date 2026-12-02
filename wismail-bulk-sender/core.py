@@ -273,6 +273,7 @@ def init_db(path):
           subject TEXT NOT NULL,
           body_text TEXT NOT NULL,
           body_html TEXT NOT NULL DEFAULT '',
+          text_mode TEXT NOT NULL DEFAULT 'manual',
           created_at TEXT NOT NULL,
           PRIMARY KEY(template_id,version)
         );
@@ -285,6 +286,15 @@ def init_db(path):
           detail TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS template_images (
+          id TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_template_images_owner ON template_images(owner_email,created_at);
         CREATE TABLE IF NOT EXISTS delivery_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -314,6 +324,9 @@ def init_db(path):
         );
         """)
         batch_columns = [item["name"] for item in db.execute("PRAGMA table_info(batches)")]
+        template_version_columns = [item["name"] for item in db.execute("PRAGMA table_info(template_versions)")]
+        if "text_mode" not in template_version_columns:
+            db.execute("ALTER TABLE template_versions ADD COLUMN text_mode TEXT NOT NULL DEFAULT 'manual'")
         if "owner_email" not in batch_columns:
             db.execute("ALTER TABLE batches ADD COLUMN owner_email TEXT NOT NULL DEFAULT '__legacy_admin__'")
         if "reply_to" not in batch_columns:
@@ -702,14 +715,72 @@ def ab_click_guidance(groups, state, track_click, latest_submitted_at, now=None)
 VARIABLE_RE = re.compile(r"\{\{([^{}]+)\}\}")
 
 
-def save_template(path, owner_email, name, subject, body_text, body_html="", template_id=None):
+class _PlainTextFromHtml(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden = 0
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "iframe", "object", "svg"):
+            self.hidden += 1
+            return
+        if self.hidden:
+            return
+        attributes = dict(attrs)
+        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li"):
+            self.parts.append("\n")
+        if tag == "li":
+            self.parts.append("- ")
+        elif tag == "br":
+            self.parts.append("\n")
+        elif tag == "img" and (attributes.get("alt") or "").strip():
+            self.parts.append("[图片：{}]".format(attributes["alt"].strip()))
+        elif tag == "a":
+            self.links.append((attributes.get("href") or "", len(self.parts)))
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "iframe", "object", "svg"):
+            self.hidden = max(0, self.hidden - 1)
+            return
+        if self.hidden:
+            return
+        if tag == "a" and self.links:
+            href, start = self.links.pop()
+            label = "".join(self.parts[start:]).strip()
+            if href.startswith(("https://", "http://", "mailto:")) and href != label:
+                self.parts.append(" ({})".format(href))
+        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li"):
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def plain_text_from_html(body_html):
+    parser = _PlainTextFromHtml()
+    parser.feed(body_html or "")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in "".join(parser.parts).splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def save_template(path, owner_email, name, subject, body_text, body_html="", template_id=None, text_mode="manual"):
     name, subject, body_text, body_html = [str(value or "").strip() for value in (name, subject, body_text, body_html)]
+    if text_mode not in ("manual", "auto"):
+        raise ValueError("纯文本模式无效")
+    if text_mode == "auto":
+        body_text = plain_text_from_html(body_html)
     if not name or len(name) > 120 or not subject or len(subject) > 998 or "\n" in subject:
         raise ValueError("模板名称或主题无效")
     if not body_text or len(body_text) > 100000 or len(body_html) > 200000:
-        raise ValueError("请填写纯文本正文，且不要超过长度限制")
+        raise ValueError("请填写邮件正文，且不要超过长度限制")
     now = iso(utcnow())
     with connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        from image_store import validate_owned_images
+        validate_owned_images(path, owner_email, body_html, db)
         if template_id:
             row = db.execute("SELECT id FROM templates WHERE id=? AND owner_email=?", (template_id, owner_email)).fetchone()
             if not row:
@@ -720,14 +791,14 @@ def save_template(path, owner_email, name, subject, body_text, body_html="", tem
                                      (owner_email, name, now, now)).lastrowid
         version = db.execute("SELECT COALESCE(MAX(version),0)+1 AS n FROM template_versions WHERE template_id=?",
                              (template_id,)).fetchone()["n"]
-        db.execute("INSERT INTO template_versions(template_id,version,subject,body_text,body_html,created_at) VALUES (?,?,?,?,?,?)",
-                   (template_id, version, subject, body_text, body_html, now))
+        db.execute("INSERT INTO template_versions(template_id,version,subject,body_text,body_html,text_mode,created_at) VALUES (?,?,?,?,?,?,?)",
+                   (template_id, version, subject, body_text, body_html, text_mode, now))
     return template_id, version
 
 
 def get_template(path, owner_email, template_id, version=None):
     with connect(path) as db:
-        row = db.execute("""SELECT t.id,t.name,v.version,v.subject,v.body_text,v.body_html,v.created_at
+        row = db.execute("""SELECT t.id,t.name,v.version,v.subject,v.body_text,v.body_html,v.text_mode,v.created_at
                             FROM templates t JOIN template_versions v ON v.template_id=t.id
                             WHERE t.id=? AND t.owner_email=? AND v.version=COALESCE(?,
                             (SELECT MAX(version) FROM template_versions WHERE template_id=t.id))""",
@@ -740,7 +811,8 @@ def get_template(path, owner_email, template_id, version=None):
 def copy_template(path, owner_email, template_id, name, version=None):
     """Create an independent v1 copy of an owned template version."""
     source = get_template(path, owner_email, template_id, version)
-    return save_template(path, owner_email, name, source["subject"], source["body_text"], source["body_html"])
+    return save_template(path, owner_email, name, source["subject"], source["body_text"], source["body_html"],
+                         text_mode=source["text_mode"])
 
 
 def render_template(template, contact):
@@ -818,7 +890,7 @@ def preflight_template(template, contact):
             else:
                 errors.append("HTML 含空链接、相对链接或不支持的链接地址，请逐项检查。")
         if inspector.images:
-            warnings.append("HTML 含图片；预览不会加载外部图片，部分收件客户端也可能默认阻止显示。")
+            warnings.append("HTML 含图片；预览仅加载本站图片，部分收件客户端也可能默认阻止显示。")
             if any(not (item.get("alt") or "").strip() for item in inspector.images):
                 warnings.append("有图片缺少替代文字，建议填写 alt 说明。")
     return list(dict.fromkeys(errors)), list(dict.fromkeys(warnings))

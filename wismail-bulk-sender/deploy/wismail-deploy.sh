@@ -65,6 +65,13 @@ if [[ -z "$container_id" ]]; then
   echo "Wismail 容器不存在，停止部署；源码备份：$backup_dir" >&2
   exit 1
 fi
+# Copy immutable image files on both sides of the online SQLite snapshot. An
+# image deleted during backup remains in the first copy; a new upload appears
+# in the second. Extra files are harmless, but missing referenced files are not.
+if docker compose exec -T wismail-bulk-sender test -d /app/data/images </dev/null; then
+  install -d -m 700 "$backup_dir/images"
+  docker cp "$container_id:/app/data/images/." "$backup_dir/images/"
+fi
 docker compose exec -T wismail-bulk-sender rm -f /tmp/wismail-predeploy.sqlite3 </dev/null
 docker compose exec -T wismail-bulk-sender python -c '
 import sqlite3
@@ -77,11 +84,20 @@ source.close()
 ' </dev/null
 docker cp "$container_id:/tmp/wismail-predeploy.sqlite3" "$backup_dir/database.sqlite3"
 docker compose exec -T wismail-bulk-sender rm -f /tmp/wismail-predeploy.sqlite3 </dev/null
-python3 - "$backup_dir/database.sqlite3" <<'PY'
+if docker compose exec -T wismail-bulk-sender test -d /app/data/images </dev/null; then
+  install -d -m 700 "$backup_dir/images"
+  docker cp "$container_id:/app/data/images/." "$backup_dir/images/"
+fi
+python3 - "$backup_dir/database.sqlite3" "$backup_dir/images" <<'PY'
 import sqlite3
 import sys
+from pathlib import Path
 db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='template_images'").fetchone():
+    suffixes = {'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif'}
+    for image_id, mime in db.execute("SELECT id,mime FROM template_images"):
+        assert mime in suffixes and (Path(sys.argv[2]) / (image_id + suffixes[mime])).is_file(), image_id
 PY
 echo "Wismail 备份完成：$backup_dir"
 
