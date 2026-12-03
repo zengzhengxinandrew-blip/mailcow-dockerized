@@ -35,6 +35,8 @@ from core import unsubscribe_token, verify_unsubscribe_token
 import oauth_login
 import local_accounts
 import image_store
+import attachment_store
+import template_import
 from template_xlsx import build_template
 from domain_health import domain_health
 from ses_feedback import confirm_sns_subscription, ses_feedback, verify_sns
@@ -535,15 +537,31 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
         count=image_usage["count"], max_count=image_limits[1], used=image_usage["bytes"] / 1048576,
         max_mb=image_limits[2] / 1048576, single_mb=image_limits[0] / 1048576,
         cards=''.join(image_cards) or '<li class="muted">还没有上传图片。</li>')
+    attachments = attachment_store.list_attachments(DB_PATH, user)
+    selected_attachments = set(attachment_store.version_attachment_ids(
+        DB_PATH, user, selected_id, selected["version"])) if selected else set()
+    attachment_options = ''.join(
+        '<label class="attachment-choice"><input type="checkbox" name="attachment_id" value="{id}" {checked}> '
+        '<span>{name} <small>{size:.1f} MB</small></span></label>'.format(
+            id=item["id"], checked='checked' if item["id"] in selected_attachments else '',
+            name=h(item["filename"]), size=item["size_bytes"] / 1048576) for item in attachments)
+    attachment_library = ''.join(
+        '<li><span>{name} · {size:.1f} MB</span><form method="post" action="/attachments/delete">{csrf}'
+        '<input type="hidden" name="attachment_id" value="{id}">'
+        '<button type="submit" class="attachment-delete">删除未使用附件</button></form></li>'.format(
+            name=h(item["filename"]), size=item["size_bytes"] / 1048576,
+            csrf=csrf(user), id=item["id"]) for item in attachments)
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>邮件模板</h1>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
-<section class="panel"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
+    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><nav class="template-nav" aria-label="模板页面分区"><a href="#template-editor">模板编辑</a><a href="#template-reference">参考已有模板</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h1>邮件模板</h1>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
+<section class="panel" id="template-editor"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
-<div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden></div><div id="visual-editor" class="visual-editor" contenteditable="true" role="textbox" aria-label="邮件 HTML 正文" aria-multiline="true" data-placeholder="在这里编写邮件正文…"></div><p id="editor-status" class="muted" role="status" aria-live="polite"></p></div>
+<div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden>
+<span class="editor-divider" aria-hidden="true"></span><button type="button" data-editor-command="undo">撤销</button><button type="button" data-editor-command="redo">重做</button><button type="button" data-editor-command="removeFormat">清除格式</button><button type="button" data-editor-command="justifyLeft">左对齐</button><button type="button" data-editor-command="justifyCenter">居中</button><button type="button" data-editor-command="justifyRight">右对齐</button><button type="button" data-editor-command="formatBlock" data-editor-value="blockquote">引用</button><button type="button" data-editor-command="insertHorizontalRule">分隔线</button><button type="button" id="editor-table">插入表格</button><button type="button" id="editor-find">查找</button><button type="button" id="editor-preview">预览正文</button><label class="editor-control">字体<select id="editor-font"><option value="">默认</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="Microsoft YaHei">微软雅黑</option></select></label><label class="editor-control">字号<select id="editor-size"><option value="">默认</option><option value="2">小</option><option value="3">正常</option><option value="4">大</option><option value="5">特大</option></select></label><label class="editor-control">文字色<input type="color" id="editor-color" value="#19354e"></label><label class="editor-control">插入变量<select id="editor-variable"><option value="">选择变量</option><option value="{{{{邮箱}}}}">邮箱</option><option value="{{{{姓名}}}}">姓名</option><option value="{{{{性别}}}}">性别</option><option value="{{{{生日}}}}">生日</option><option value="{{{{手机}}}}">手机</option><option value="{{{{地区}}}}">地区</option><option value="{{{{变量1}}}}">变量1</option><option value="{{{{变量2}}}}">变量2</option><option value="{{{{变量3}}}}">变量3</option><option value="{{{{变量4}}}}">变量4</option><option value="{{{{变量5}}}}">变量5</option><option value="{{{{变量6}}}}">变量6</option><option value="{{{{变量7}}}}">变量7</option><option value="{{{{变量8}}}}">变量8</option><option value="{{{{变量9}}}}">变量9</option><option value="{{{{变量10}}}}">变量10</option></select></label><button type="button" id="editor-symbol">特殊符号</button></div><div id="visual-editor" class="visual-editor" contenteditable="true" role="textbox" aria-label="邮件 HTML 正文" aria-multiline="true" data-placeholder="在这里编写邮件正文…"></div><p id="editor-status" class="muted" role="status" aria-live="polite"></p></div>
 <textarea id="body-html" name="body_html" rows="9">{html}</textarea><p class="muted">可视化模式支持基础排版与链接；复杂版式可使用 HTML 源码。旧模板的纯文本内容会保留。</p>
 <details class="plain-text-details"><summary>预览或修改纯文本版本</summary><p class="muted">邮件会同时发送 HTML 和纯文本；默认根据正文自动生成。手动修改后，编辑 HTML 不会覆盖纯文本。</p><input type="hidden" id="text-mode" name="text_mode" value="{text_mode}"><div class="plain-text-actions"><button type="button" id="text-edit">手动修改纯文本</button><button type="button" id="text-regenerate">重新从正文生成</button><span id="text-mode-status" role="status"></span></div><textarea id="body-text" name="body_text" rows="7" readonly>{text}</textarea></details>
-<p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button></form><p>历史版本：{versions}</p></section>
-{image_library}{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
+<details class="editor-extras" id="template-advanced"><summary>高级设置：导入正文与附件</summary><p class="muted">导入会替换当前正文，请先保存未完成的编辑。网页导入仅访问公开的 HTTP/HTTPS 地址，不读取内网。</p><div class="import-row"><input type="url" id="import-url" placeholder="https://example.com/page" aria-label="网页地址"><button type="button" id="import-url-button">从网页导入</button></div><div class="import-row"><input type="file" id="import-file" accept=".txt,.htm,.html,.eml,.zip"><button type="button" id="import-file-button">从文件导入</button></div><p class="muted">支持 TXT、HTML、EML、ZIP，最多 5 MB。RAR 请先转换为 ZIP。</p><p id="import-status" class="muted" role="status" aria-live="polite"></p><div class="import-row"><input type="file" id="attachment-upload" accept=".jpg,.jpeg,.png,.gif,.bmp,.txt,.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.pps,.ppsx,.htm,.html,.zip,.rar,.gz,.bz2,.ics,.mp4,.mp3"><button type="button" id="attachment-upload-button">上传附件</button></div><p class="muted">单个附件最多 15 MB；每个模板最多 5 个、合计不超过 20 MB；账户附件库最多 100 个、100 MB。勾选后随当前模板版本发送。</p><div id="attachment-options" class="attachment-options">{attachment_options}</div><p id="attachment-status" class="muted" role="status" aria-live="polite"></p></details>
+<p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button><button class="button secondary" type="submit" name="return_to" value="list">保存并返回列表</button></form><p>历史版本：{versions}</p></section>
+{image_library}<section class="panel attachment-library"><h2>附件库</h2><p class="muted">模板历史版本引用的附件会保留；未使用的附件可删除。</p><ul>{attachment_library}</ul></section>{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
 <section class="panel"><h2>发送测试</h2><p>这是一次真实 SMTP 提交，只允许发到你自己的发件邮箱。请先核对模板内容和收件邮箱。</p><form method="post" action="/templates/test">{csrf}<input type="hidden" name="template_id" value="{id}">{version_input}<label>测试收件邮箱</label><input type="email" name="recipient" value="{test_recipient}" required><label>用于变量展开的联系人</label><select name="contact_id" required><option value="">请选择</option>{contacts}</select><label><input type="checkbox" name="confirm_test" value="1" required> 我确认发送这一封测试邮件</label><button type="submit" {disabled}>发送测试</button></form><p>最近测试记录：</p><ul>{test_logs}</ul></section><script src="editor.js" defer></script>'''.format(
         alert=alert, list_html=list_html, heading='编辑模板' if selected else '新建模板', csrf=csrf(user),
         campaign_link=('· <a href="/campaigns?template_id={}">按条件创建任务</a>'.format(selected_id)
@@ -553,7 +571,8 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
         name=h(selected["name"] if selected else ''), subject=h(selected["subject"] if selected else ''),
         text=h(selected["body_text"] if selected else ''), html=h(selected["body_html"] if selected else ''),
         versions=version_html, preview=preview, precheck=precheck_html, copy_form=copy_form,
-        image_library=image_library,
+        image_library=image_library, attachment_options=attachment_options,
+        attachment_library=attachment_library or '<li class="muted">还没有上传附件。</li>',
         contacts=contact_options, categories=category_options,
         version_input=version_input, disabled='' if selected else 'disabled',
         campaign_disabled='' if current_version else 'disabled',
@@ -1291,7 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _form(self):
         length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0 or length > MAX_UPLOAD_BYTES + 1024 * 1024:
+        if length <= 0 or length > attachment_store.MAX_FILE_BYTES + 1024 * 1024:
             raise ValueError("上传请求过大或为空")
         return cgi.FieldStorage(fp=self.rfile, headers=self.headers,
                                 environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
@@ -1414,6 +1433,42 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(503, json.dumps({"error": "图片暂时无法保存，请稍后重试"}),
                                "application/json; charset=utf-8")
                 return
+            if path == "/attachments/upload":
+                try:
+                    item = form["file"] if "file" in form else None
+                    if item is None or not getattr(item, "filename", None):
+                        raise ValueError("请选择附件")
+                    result = attachment_store.upload(DB_PATH, self.current_user, item.filename,
+                                                     item.file.read(attachment_store.MAX_FILE_BYTES + 1))
+                    self._send(201, json.dumps(result), "application/json; charset=utf-8")
+                except ValueError as exc:
+                    self._send(400, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                except (OSError, sqlite3.Error):
+                    logging.exception("Attachment upload failed")
+                    self._send(503, json.dumps({"error": "附件暂时无法保存"}), "application/json; charset=utf-8")
+                return
+            if path == "/attachments/delete":
+                attachment_store.delete(DB_PATH, self.current_user, form.getfirst("attachment_id", ""))
+                self._redirect("/templates")
+                return
+            if path == "/templates/import":
+                try:
+                    if form.getfirst("source", "") == "url":
+                        result = template_import.fetch_url(form.getfirst("url", ""))
+                    else:
+                        item = form["file"] if "file" in form else None
+                        if item is None or not getattr(item, "filename", None):
+                            raise ValueError("请选择导入文件")
+                        result = template_import.parse_file(item.filename,
+                                                            item.file.read(template_import.MAX_IMPORT_BYTES + 1))
+                    self._send(200, json.dumps(result), "application/json; charset=utf-8")
+                except ValueError as exc:
+                    self._send(400, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                except (OSError, sqlite3.Error) as exc:
+                    logging.warning("Template import failed: %s", type(exc).__name__)
+                    self._send(503, json.dumps({"error": "导入失败，请检查文件或网页地址"}),
+                               "application/json; charset=utf-8")
+                return
             if path == "/media/delete":
                 try:
                     image_store.delete(DB_PATH, self.current_user, form.getfirst("image_id", ""))
@@ -1520,8 +1575,10 @@ class Handler(BaseHTTPRequestHandler):
                 template_id, _ = save_template(DB_PATH, self.current_user, form.getfirst("name", ""),
                                                form.getfirst("subject", ""), form.getfirst("body_text", ""),
                                                form.getfirst("body_html", ""), int(form.getfirst("id", "0") or "0"),
-                                               form.getfirst("text_mode", "auto"))
-                self._redirect("/templates?id={}".format(template_id))
+                                               form.getfirst("text_mode", "auto"),
+                                               attachment_ids=form.getlist("attachment_id"))
+                self._redirect("/templates" if form.getfirst("return_to", "") == "list" else
+                               "/templates?id={}".format(template_id))
                 return
             if path == "/templates/copy":
                 template_id, _ = copy_template(DB_PATH, self.current_user,
@@ -1692,7 +1749,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/team/") and SETTINGS["TEAM_ADMIN_EMAIL"]:
                 self._send(400, team_page(self.current_user, message=str(exc)))
                 return
-            if path in ("/templates/save", "/templates/copy", "/templates/test", "/campaigns/from-contacts", "/media/delete"):
+            if path in ("/templates/save", "/templates/copy", "/templates/test", "/campaigns/from-contacts",
+                        "/media/delete", "/attachments/delete"):
                 self._send(400, templates_page(self.current_user, str(exc)))
                 return
             if path.startswith("/contacts"):

@@ -295,6 +295,23 @@ def init_db(path):
           created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_template_images_owner ON template_images(owner_email,created_at);
+        CREATE TABLE IF NOT EXISTS template_attachments (
+          id TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          content BLOB NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_template_attachments_owner ON template_attachments(owner_email,created_at);
+        CREATE TABLE IF NOT EXISTS template_version_attachments (
+          template_id INTEGER NOT NULL,
+          version INTEGER NOT NULL,
+          attachment_id TEXT NOT NULL REFERENCES template_attachments(id),
+          PRIMARY KEY(template_id,version,attachment_id),
+          FOREIGN KEY(template_id,version) REFERENCES template_versions(template_id,version) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS delivery_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -729,7 +746,7 @@ class _PlainTextFromHtml(HTMLParser):
         if self.hidden:
             return
         attributes = dict(attrs)
-        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li"):
+        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li", "tr"):
             self.parts.append("\n")
         if tag == "li":
             self.parts.append("- ")
@@ -751,8 +768,10 @@ class _PlainTextFromHtml(HTMLParser):
             label = "".join(self.parts[start:]).strip()
             if href.startswith(("https://", "http://", "mailto:")) and href != label:
                 self.parts.append(" ({})".format(href))
-        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li"):
+        if tag in ("p", "div", "h1", "h2", "h3", "blockquote", "ul", "ol", "li", "tr"):
             self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append("  |  ")
 
     def handle_data(self, data):
         if not self.hidden:
@@ -766,7 +785,8 @@ def plain_text_from_html(body_html):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def save_template(path, owner_email, name, subject, body_text, body_html="", template_id=None, text_mode="manual"):
+def save_template(path, owner_email, name, subject, body_text, body_html="", template_id=None, text_mode="manual",
+                  attachment_ids=()):
     name, subject, body_text, body_html = [str(value or "").strip() for value in (name, subject, body_text, body_html)]
     if text_mode not in ("manual", "auto"):
         raise ValueError("纯文本模式无效")
@@ -781,6 +801,8 @@ def save_template(path, owner_email, name, subject, body_text, body_html="", tem
         db.execute("BEGIN IMMEDIATE")
         from image_store import validate_owned_images
         validate_owned_images(db, owner_email, body_html)
+        from attachment_store import validate_attachments
+        attachment_ids = validate_attachments(db, owner_email, attachment_ids)
         if template_id:
             row = db.execute("SELECT id FROM templates WHERE id=? AND owner_email=?", (template_id, owner_email)).fetchone()
             if not row:
@@ -793,6 +815,8 @@ def save_template(path, owner_email, name, subject, body_text, body_html="", tem
                              (template_id,)).fetchone()["n"]
         db.execute("INSERT INTO template_versions(template_id,version,subject,body_text,body_html,text_mode,created_at) VALUES (?,?,?,?,?,?,?)",
                    (template_id, version, subject, body_text, body_html, text_mode, now))
+        db.executemany("INSERT INTO template_version_attachments(template_id,version,attachment_id) VALUES (?,?,?)",
+                       ((template_id, version, item_id) for item_id in attachment_ids))
     return template_id, version
 
 
@@ -811,8 +835,10 @@ def get_template(path, owner_email, template_id, version=None):
 def copy_template(path, owner_email, template_id, name, version=None):
     """Create an independent v1 copy of an owned template version."""
     source = get_template(path, owner_email, template_id, version)
+    from attachment_store import version_attachment_ids
     return save_template(path, owner_email, name, source["subject"], source["body_text"], source["body_html"],
-                         text_mode=source["text_mode"])
+                         text_mode=source["text_mode"],
+                         attachment_ids=version_attachment_ids(path, owner_email, template_id, source["version"]))
 
 
 def render_template(template, contact):
@@ -1007,11 +1033,14 @@ def send_template_test(path, owner_email, template_id, contact_id, recipient, se
         contact = db.execute("SELECT * FROM contacts WHERE id=? AND owner_email=?", (contact_id, owner_email)).fetchone()
     if not contact:
         raise ValueError("请选择用于变量预览的联系人")
-    subject, text, body_html = render_template(get_template(path, owner_email, template_id, version), contact)
+    template = get_template(path, owner_email, template_id, version)
+    subject, text, body_html = render_template(template, contact)
     row = {"owner_email": owner_email, "recipient_email": recipient, "subject": "[测试] " + subject,
            "body": text, "body_html": body_html}
     try:
-        detail = _smtp_submit(row, account)
+        from attachment_store import version_attachments
+        attachments = version_attachments(path, owner_email, template_id, template["version"])
+        detail = _smtp_submit(row, account, attachments) if attachments else _smtp_submit(row, account)
         status = "submitted"
     except Exception as exc:
         status = "needs_review" if _smtp_result_uncertain(exc, _smtp_failure_code(exc)) else "failed"
@@ -2137,7 +2166,7 @@ def _smtp_result_uncertain(exc, code):
     return code is None and not isinstance(exc, smtplib.SMTPRecipientsRefused)
 
 
-def _smtp_submit(row, settings):
+def _smtp_submit(row, settings, attachments=()):
     sender = (row["sender_email"] if "sender_email" in row.keys() and row["sender_email"]
               else settings["SMTP_FROM"])
     msg = EmailMessage()
@@ -2164,6 +2193,10 @@ def _smtp_submit(row, settings):
         msg["List-Unsubscribe"] = "<{}>".format(link)
         if link.startswith("https://"):
             msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    for attachment in attachments:
+        maintype, subtype = attachment["mime"].split("/", 1)
+        msg.add_attachment(attachment["content"], maintype=maintype, subtype=subtype,
+                           filename=attachment["filename"])
     port = int(settings["SMTP_PORT"])
     timeout = 30
     if port == 465:
@@ -2282,7 +2315,10 @@ def dispatch_one(path, settings):
         db.execute("INSERT INTO delivery_events(message_id,kind,observed_at,detail) VALUES (?,'attempt',?,?)",
                    (row["id"], iso(now), "第 {} 次提交 SMTP".format(row["attempt_count"] + 1)))
     try:
-        message_id = _smtp_submit(row, sender_settings)
+        from attachment_store import version_attachments
+        attachments = version_attachments(path, row["owner_email"], row["template_id"], row["template_version"])
+        message_id = (_smtp_submit(row, sender_settings, attachments) if attachments
+                      else _smtp_submit(row, sender_settings))
     except Exception as exc:
         code = _smtp_failure_code(exc)
         uncertain = _smtp_result_uncertain(exc, code)

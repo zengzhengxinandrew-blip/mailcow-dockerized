@@ -81,6 +81,37 @@ class HttpFlowTests(unittest.TestCase):
         finally:
             server.SETTINGS["OAUTH_BASE_URL"] = old_base
 
+    def test_attachment_upload_template_save_and_import_endpoint(self):
+        boundary = b"wismail-attachment-test"
+        body = (b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n" +
+                server.CSRF_TOKEN.encode() + b"\r\n--" + boundary +
+                b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"brief.txt\"\r\n"
+                b"Content-Type: text/plain\r\n\r\nHello\r\n--" + boundary + b"--\r\n")
+        headers = {"Content-Type": "multipart/form-data; boundary=wismail-attachment-test"}
+        self.assertEqual(self.request("POST", "/attachments/upload",
+                                      body.replace(server.CSRF_TOKEN.encode(), b"invalid-token"), headers)[0], 403)
+        status, _, response = self.request("POST", "/attachments/upload", body, headers)
+        self.assertEqual(status, 201, response)
+        item_id = json.loads(response)["id"]
+        status, _, response = self.request("GET", "/templates")
+        self.assertEqual(status, 200)
+        self.assertIn(b"attachment-options", response)
+        self.assertIn(b"brief.txt", response)
+        values = urlencode({"csrf": server.CSRF_TOKEN, "name": "Imported", "subject": "Hi",
+                            "body_html": "<p>Hello</p>", "text_mode": "auto", "attachment_id": item_id})
+        self.assertEqual(self.request("POST", "/templates/save", values,
+                                      {"Content-Type": "application/x-www-form-urlencoded"})[0], 303)
+        with core.connect(server.DB_PATH) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM template_version_attachments WHERE attachment_id=?",
+                                        (item_id,)).fetchone()[0], 1)
+        import_body = (b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n" +
+                       server.CSRF_TOKEN.encode() + b"\r\n--" + boundary +
+                       b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"body.html\"\r\n"
+                       b"Content-Type: text/html\r\n\r\n<body><p>From file</p></body>\r\n--" + boundary + b"--\r\n")
+        status, _, response = self.request("POST", "/templates/import", import_body, headers)
+        self.assertEqual(status, 200, response)
+        self.assertIn("From file", json.loads(response)["html"])
+
     def test_contacts_and_public_unsubscribe(self):
         old_secret = server.SETTINGS["SESSION_SECRET"]
         server.SETTINGS["SESSION_SECRET"] = "a-long-test-secret"
