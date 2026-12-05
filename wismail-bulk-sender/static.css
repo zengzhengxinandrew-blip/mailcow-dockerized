@@ -138,3 +138,6 @@
 .report-trend-row time{color:#596e7d}.report-trend-row strong{text-align:right;font-variant-numeric:tabular-nums}
 .report-trend-track{height:15px;background:#e8eef1;border-radius:2px;overflow:hidden}.report-trend-track span{display:block;height:100%;background:#287fae;border-radius:2px}
 @media(max-width:560px){.task-pagination{align-items:flex-start;flex-direction:column}.report-trend-row{grid-template-columns:74px minmax(0,1fr) 32px;gap:7px}}
+.template-list-filter{display:flex;align-items:center;gap:9px;max-width:620px;margin:15px 0 8px}
+.template-list-filter input{flex:1;min-width:0;margin:0}.template-list-filter .button{margin:0;min-height:44px}
+@media(max-width:560px){.template-list-filter{align-items:stretch;flex-direction:column}}

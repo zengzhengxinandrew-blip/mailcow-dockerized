@@ -633,11 +633,24 @@ def automations_page(user, error=""):
     return page("自动化", content, user)
 
 
-def templates_page(user, error="", selected_id=0, selected_version=None, preview_contact_id=0, precheck=False):
+def templates_page(user, error="", selected_id=0, selected_version=None, preview_contact_id=0,
+                   precheck=False, search="", page_number=1):
+    search = str(search or "").strip()[:100]
+    try:
+        page_number = max(1, int(page_number))
+    except (TypeError, ValueError):
+        page_number = 1
+    list_params = [user, "%" + search + "%"]
     with connect(DB_PATH) as db:
+        template_count = db.execute("SELECT COUNT(*) FROM templates WHERE owner_email=? AND name LIKE ?",
+                                    list_params).fetchone()[0]
+        pages = max(1, (template_count + 49) // 50)
+        page_number = min(page_number, pages)
         templates = db.execute("""SELECT t.*,COALESCE((SELECT MAX(v.version) FROM template_versions v
                                   WHERE v.template_id=t.id),0) AS latest_version
-                                  FROM templates t WHERE t.owner_email=? ORDER BY t.updated_at DESC,t.id DESC""", (user,)).fetchall()
+                                  FROM templates t WHERE t.owner_email=? AND t.name LIKE ?
+                                  ORDER BY t.updated_at DESC,t.id DESC LIMIT 50 OFFSET ?""",
+                               list_params + [(page_number - 1) * 50]).fetchall()
         contacts = db.execute("SELECT id,email,name FROM contacts WHERE owner_email=? AND status='subscribed' AND deleted_at IS NULL ORDER BY id DESC LIMIT 200", (user,)).fetchall()
         categories = db.execute("SELECT name FROM contact_categories WHERE owner_email=? ORDER BY name", (user,)).fetchall()
         versions = db.execute("SELECT version,created_at FROM template_versions WHERE template_id=? ORDER BY version DESC", (selected_id,)).fetchall() if selected_id else []
@@ -646,6 +659,13 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
     selected = get_template(DB_PATH, user, selected_id, selected_version) if selected_id else None
     list_html = ''.join('<li><a href="/templates?id={id}">{name} · v{version}</a></li>'.format(
         id=row["id"], name=h(row["name"]), version=h(row["latest_version"])) for row in templates)
+    def template_page_link(number, label):
+        query = {"q": search, "page": number}
+        if selected_id:
+            query["id"] = selected_id
+        return '<a href="/templates?{}">{}</a>'.format(h(urlencode(query)), label)
+    previous_link = template_page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
+    next_link = template_page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
     version_html = ''.join('<a href="/templates?id={}&version={}">v{} · {}</a> '.format(selected_id, row["version"], row["version"], local_time(row["created_at"])) for row in versions)
     contact_options = ''.join('<option value="{}" {}>{}</option>'.format(row["id"], 'selected' if preview_contact_id == row["id"] else '', h(row["email"])) for row in contacts)
     category_options = ''.join('<option value="{0}">{0}</option>'.format(h(row["name"])) for row in categories)
@@ -727,7 +747,10 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
     content = '''<section class="workspace-page-head"><div><h1>邮件模板管理</h1><p class="muted">创建模板、预览变量并管理历史版本。</p></div>
 <div class="workspace-page-actions"><a class="button secondary" href="/campaigns">创建模板群发</a></div></section>
-<nav class="template-nav" aria-label="模板页面分区"><a href="#template-reference">模板列表</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
+<nav class="template-nav" aria-label="模板页面分区"><a href="#template-reference">模板列表</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p>
+<form class="template-list-filter" method="get" action="/templates"><input name="q" value="{search}" placeholder="按模板名称搜索" aria-label="模板名称"><button class="button secondary" type="submit">搜索</button></form>
+<ul>{list_html}</ul><div class="task-pagination"><p class="muted">符合条件 {template_count} 个 · 第 {page_number}/{pages} 页</p><nav aria-label="模板列表翻页">{previous_link}{next_link}</nav></div>
+<p><a href="/templates">新建模板</a> {campaign_link}</p></section>
 <section class="panel" id="template-editor"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
 <div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden>
@@ -738,7 +761,10 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
 <p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button><button class="button secondary" type="submit" name="return_to" value="list">保存并返回列表</button></form><p>历史版本：{versions}</p></section>
 {image_library}<section class="panel attachment-library"><h2>附件库</h2><p class="muted">模板历史版本引用的附件会保留；未使用的附件可删除。</p><ul>{attachment_library}</ul></section>{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
 <section class="panel"><h2>发送测试</h2><p>这是一次真实 SMTP 提交，只允许发到你自己的发件邮箱。请先核对模板内容和收件邮箱。</p><form method="post" action="/templates/test">{csrf}<input type="hidden" name="template_id" value="{id}">{version_input}<label>测试收件邮箱</label><input type="email" name="recipient" value="{test_recipient}" required><label>用于变量展开的联系人</label><select name="contact_id" required><option value="">请选择</option>{contacts}</select><label><input type="checkbox" name="confirm_test" value="1" required> 我确认发送这一封测试邮件</label><button type="submit" {disabled}>发送测试</button></form><p>最近测试记录：</p><ul>{test_logs}</ul></section><script src="editor.js" defer></script>'''.format(
-        alert=alert, list_html=list_html, heading='编辑模板' if selected else '新建模板', csrf=csrf(user),
+        alert=alert, list_html=list_html or '<li class="muted">没有符合条件的模板。可以清除搜索或新建模板。</li>',
+        search=h(search), template_count=template_count, page_number=page_number, pages=pages,
+        previous_link=previous_link, next_link=next_link,
+        heading='编辑模板' if selected else '新建模板', csrf=csrf(user),
         campaign_link=('· <a href="/campaigns?template_id={}">按条件创建任务</a>'.format(selected_id)
                        if current_version else ''),
         id=selected_id or '', editor_default='source' if selected and selected["body_html"] else 'visual',
@@ -1442,7 +1468,9 @@ class Handler(BaseHTTPRequestHandler):
                                       selected_id=int(query.get("id", ["0"])[0] or "0"),
                                       selected_version=int(query["version"][0]) if query.get("version") else None,
                                       preview_contact_id=int(query.get("contact_id", ["0"])[0] or "0"),
-                                      precheck=query.get("check", [""])[0] == "1")
+                                      precheck=query.get("check", [""])[0] == "1",
+                                      search=query.get("q", [""])[0],
+                                      page_number=query.get("page", ["1"])[0])
             except ValueError:
                 self._send(404, "模板不存在")
                 return

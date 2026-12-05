@@ -261,6 +261,27 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_template_list_search_and_pagination_are_owner_scoped(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO templates(owner_email,name,created_at,updated_at)
+                              VALUES (?,?,?,?)""", [(owner, "产品模板 {}".format(i),
+                                                      "2026-12-01T00:00:00", "2026-12-01T00:00:00")
+                                                     for i in range(51)])
+            db.execute("""INSERT INTO templates(owner_email,name,created_at,updated_at)
+                          VALUES (?,?,?,?)""", ("other@example.test", "产品模板 不可见",
+                                                   "2026-12-01T00:00:00", "2026-12-01T00:00:00"))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.templates_page(owner, search="产品模板", page_number=2)
+            self.assertIn("符合条件 51 个 · 第 2/2 页", markup)
+            self.assertIn("产品模板 0", markup)
+            self.assertNotIn("产品模板 不可见", markup)
+            self.assertIn("q=%E4%BA%A7%E5%93%81%E6%A8%A1%E6%9D%BF&amp;page=1", markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_report_and_automation_sections_have_navigation(self):
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path
