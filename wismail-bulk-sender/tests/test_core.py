@@ -212,6 +212,10 @@ class CampaignTests(unittest.TestCase):
             self.assertIn('href="#contact-categories"', contacts_markup)
             self.assertIn('id="contact-list"', contacts_markup)
             self.assertIn('id="contact-import"', contacts_markup)
+            account_markup = server.account_page("sender@example.test")
+            self.assertIn('href="/domains"', account_markup)
+            self.assertIn('id="account-aliases"', account_markup)
+            self.assertIn("尚无代发地址", account_markup)
         finally:
             server.DB_PATH = old_path
 

@@ -913,20 +913,25 @@ def account_page(user, error="", success=False):
     confirmation = '<div class="notice">发件授权已验证并保存。现在可以返回首页启动批次。</div>' if success else ""
     state = ('已配置 · 上次更新 ' + local_time(row["updated_at"])) if row else "尚未配置"
     imap_state = "已开启" if row and row["imap_password_enc"] else "未开启"
-    alias_rows = ''.join('<li>{address} · 已验证 {time}<form method="post" action="/account/aliases/remove">{csrf}<input type="hidden" name="alias_email" value="{value}"><button type="submit">移除</button></form></li>'.format(
+    alias_rows = ''.join('''<tr><td>{address}</td><td>{time}</td><td><form method="post" action="/account/aliases/remove">{csrf}
+<input type="hidden" name="alias_email" value="{value}"><button type="submit">移除</button></form></td></tr>'''.format(
         address=h(item["alias_email"]), time=local_time(item["verified_at"]), csrf=csrf(user), value=h(item["alias_email"])) for item in aliases)
-    content = '''<nav class="back"><a href="/">← 返回发送批次</a></nav><section class="batch-head"><div><div class="eyebrow">邮箱授权</div><h1>让后台以你的邮箱发信</h1><p class="muted">当前登录：{user}。此邮箱也可轮用已获 Wismail 授权的代发地址；所有邮件仍使用当前邮箱的 SMTP 登录和发送限额。</p></div></section>
-{alert}{confirmation}<div class="two-col"><section class="panel"><h2>配置应用密码</h2><p class="muted">请输入在邮箱设置中创建的应用密码。Wismail 会先测试登录，不会发送测试邮件；通过后加密保存，供定时任务使用。</p>
+    content = '''<section class="workspace-page-head"><div><h1>发件账号管理</h1>
+<p class="muted">当前登录：{user}。管理当前邮箱的发件授权与代发地址。</p></div>
+<div class="workspace-page-actions"><a class="button secondary" href="/domains">查看域名状态</a></div></section>
+<nav class="workspace-section-nav" aria-label="发件账号页面分区"><a href="#account-status">授权状态</a><a href="#account-credentials">应用密码</a><a href="#account-aliases">代发地址</a></nav>
+{alert}{confirmation}<div class="two-col"><section class="panel" id="account-credentials"><h2>配置应用密码</h2><p class="muted">请输入在邮箱设置中创建的应用密码。Wismail 会先测试登录，不会发送测试邮件；通过后加密保存，供定时任务使用。</p>
 <form method="post" action="/account">{csrf}<label for="smtp-password">SMTP 应用密码</label><input id="smtp-password" name="smtp_password" type="password" autocomplete="new-password" required>
 <label for="imap-password">IMAP 应用密码（可选）</label><input id="imap-password" name="imap_password" type="password" autocomplete="new-password">
 <p class="muted">配置 IMAP 后才能尝试统计回复和退信。部分邮箱可使用同一应用密码。</p><button class="button" type="submit">测试并保存授权</button></form></section>
-<section class="panel side"><h2>当前状态</h2><div class="account-state"><div><span>SMTP 发件授权</span><strong>{state}</strong></div><div><span>IMAP 状态同步</span><strong>{imap_state}</strong></div><div><span>SMTP 服务器</span><strong>{smtp_host}:{smtp_port}</strong></div><div><span>IMAP 服务器</span><strong>{imap_host}:{imap_port}</strong></div></div>
+<section class="panel side" id="account-status"><h2>当前状态</h2><div class="account-state"><div><span>SMTP 发件授权</span><strong>{state}</strong></div><div><span>IMAP 状态同步</span><strong>{imap_state}</strong></div><div><span>SMTP 服务器</span><strong>{smtp_host}:{smtp_port}</strong></div><div><span>IMAP 服务器</span><strong>{imap_host}:{imap_port}</strong></div></div>
 <p class="muted">登录 Wismail 的密码只用于网页登录。后台定时发送需要独立的应用密码；该密码不会显示在页面或上传表格中。</p>
 <form method="post" action="/account/revoke">{csrf}<button class="button subtle" type="submit" onclick="return confirm('撤销授权后，正在排队的批次会暂停。确定撤销？')">撤销发件授权</button></form></section></div>
-<section class="panel"><h2>验证代发地址</h2><p>请先在 Wismail 管理页为当前邮箱授予该地址的代发权限。验证只执行 SMTP MAIL/RCPT 握手，不提交邮件内容；通过的地址暂不参与发送，后续可用于轮换。</p>
-<form method="post" action="/account/aliases/add">{csrf}<label>代发邮箱<input type="email" name="alias_email" required></label><button class="button" type="submit">验证并保存</button></form><p class="muted">验证通过后可在待确认批次中勾选轮用。移除地址会暂停仍有该地址待发送邮件的批次。</p><ul>{alias_rows}</ul></section>'''.format(
+<section class="panel" id="account-aliases"><h2>代发地址</h2><p>请先在 Wismail 管理页为当前邮箱授予该地址的代发权限。验证只执行 SMTP MAIL/RCPT 握手，不提交邮件内容；通过的地址暂不参与发送，后续可用于轮换。</p>
+<form method="post" action="/account/aliases/add">{csrf}<label>代发邮箱<input type="email" name="alias_email" required></label><button class="button" type="submit">验证并保存</button></form><p class="muted">验证通过后可在待确认批次中勾选轮用。移除地址会暂停仍有该地址待发送邮件的批次。</p>
+<div class="table-wrap"><table><thead><tr><th>代发邮箱</th><th>验证时间</th><th>操作</th></tr></thead><tbody>{alias_rows}</tbody></table></div></section>'''.format(
         user=h(user), alert=alert, confirmation=confirmation, csrf=csrf(user), state=h(state),
-        alias_rows=alias_rows,
+        alias_rows=alias_rows or '<tr><td colspan="3">尚无代发地址。先在邮箱管理页授予权限，再在这里验证。</td></tr>',
         imap_state=h(imap_state), smtp_host=h(SETTINGS["SMTP_HOST"] or "未配置"),
         smtp_port=h(SETTINGS["SMTP_PORT"]), imap_host=h(SETTINGS["IMAP_HOST"] or "未配置"),
         imap_port=h(SETTINGS["IMAP_PORT"]))
