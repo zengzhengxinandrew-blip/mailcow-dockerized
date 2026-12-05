@@ -179,8 +179,11 @@ class CampaignTests(unittest.TestCase):
     def test_task_list_filters_sources_and_escapes_names(self):
         owner = "owner@example.test"
         core.create_draft(self.db_path, "文件任务", [(1, "file@example.test", "A", "Body")], owner)
-        core.create_draft(self.db_path, "<模板任务>", [(1, "template@example.test", "B", "Body")],
-                          owner, source_kind="template")
+        template_id = core.create_draft(self.db_path, "<模板任务>",
+                                        [(1, "template@example.test", "B", "Body")],
+                                        owner, source_kind="template")
+        with core.connect(self.db_path) as db:
+            db.execute("UPDATE batches SET state='active' WHERE id=?", (template_id,))
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path
         try:
@@ -189,6 +192,8 @@ class CampaignTests(unittest.TestCase):
             self.assertNotIn("文件任务", markup)
             self.assertIn('aria-current="page"', markup)
             self.assertIn("模板群发", markup)
+            self.assertIn('action="/batches/{}/pause"'.format(template_id), markup)
+            self.assertIn('aria-label="暂停任务：&lt;模板任务&gt;"', markup)
         finally:
             server.DB_PATH = old_path
 

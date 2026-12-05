@@ -126,3 +126,7 @@
 #contact-list>form:first-of-type input,#contact-list>form:first-of-type select{min-height:39px;width:100%;margin:0}
 #contact-list>form:first-of-type button{min-height:39px;padding:8px 14px}
 @media(max-width:700px){#contact-list>form:first-of-type{grid-template-columns:1fr 1fr}#contact-list>form:first-of-type input{grid-column:1/-1}}
+.task-row-actions{display:flex;align-items:center;gap:9px;white-space:nowrap}
+.task-row-actions a{color:#286f9d;font-weight:700}
+.task-inline-action{border:1px solid #bdd0db;border-radius:4px;padding:5px 9px;background:#f4f8fa;color:#2b607f;font-size:12px;font-weight:700;cursor:pointer}
+.task-inline-action:hover,.task-inline-action:focus-visible{background:#e8f2f7;border-color:#8db5ca}

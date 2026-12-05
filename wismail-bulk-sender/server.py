@@ -382,14 +382,23 @@ def tasks_page(user, source="", state="", search=""):
     rows = []
     for batch in batches:
         summary = summaries.get(batch["id"], {})
+        action = ''
+        if batch["state"] in ("active", "paused"):
+            operation = "pause" if batch["state"] == "active" else "resume"
+            label = "暂停" if operation == "pause" else "继续"
+            action = '''<form method="post" action="/batches/{id}/{operation}">{csrf}
+<button class="task-inline-action" type="submit" aria-label="{label}任务：{name}">{label}</button></form>'''.format(
+                id=batch["id"], operation=operation, csrf=csrf(user),
+                label=label, name=h(batch["name"]))
         rows.append('''<tr><td><a href="/batches/{id}">{name}</a></td><td>{source}</td>
 <td><span class="pill {state}">{state_label}</span></td><td>{total}</td><td>{submitted}</td>
-<td>{failed}</td><td>{created}</td><td><a href="/batches/{id}">查看详情</a></td></tr>'''.format(
+<td>{failed}</td><td>{created}</td><td><div class="task-row-actions"><a href="/batches/{id}">查看详情</a>{action}</div></td></tr>'''.format(
             id=batch["id"], name=h(batch["name"]),
             source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
             state=h(batch["state"]), state_label=h(STATE.get(batch["state"], batch["state"])),
             total=summary.get("total", 0), submitted=summary.get("submitted", 0),
-            failed=summary.get("failed", 0), created=local_time(batch["created_at"])))
+            failed=summary.get("failed", 0), created=local_time(batch["created_at"]),
+            action=action))
     source_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
         value=value, selected="selected" if source == value else "", label=label)
         for value, label in (("", "全部来源"), ("template", "模板群发"), ("upload", "文件逐封发送")))
