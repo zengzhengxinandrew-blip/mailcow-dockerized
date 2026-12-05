@@ -250,19 +250,22 @@ def reports_page(user, start="", end=""):
         query, row["kind"], row["smtp_code"] if row["smtp_code"] is not None else "none")
         for row in failures)
     headings = '<tr><th>维度</th>' + ''.join('<th>{}</th>'.format(label) for _, label in labels) + '</tr>'
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>统计报表</h1>
+    content = '''<section class="workspace-page-head"><div><h1>邮件发送统计</h1>
+<p class="muted">按日期、发件人和任务查看发送结果。</p></div></section>
+<nav class="workspace-section-nav" aria-label="报表页面分区"><a href="#report-overview">日期范围</a><a href="#report-summary">指标概况</a><a href="#report-days">日期趋势</a><a href="#report-senders">发件人</a><a href="#report-batches">任务</a><a href="#report-failures">失败诊断</a></nav>
+<section class="panel" id="report-overview"><h2>统计范围与口径</h2>
 <p>以下数字按所选时区内的事件发生日期统计。SMTP 已接受只代表发信服务器收件；退信和回复依赖 IMAP 检测。打开与点击是带签名链接的首次请求，可能来自图片代理或安全扫描，不代表真人阅读。失败是当前仍处于失败或待核对状态、且最后一次尝试落在所选日期内的邮件。</p>
 <form method="get" action="/reports" class="report-filter"><label>开始日期<input type="date" name="start" value="{start}" required></label><label>结束日期<input type="date" name="end" value="{end}" required></label><button class="button" type="submit">查看报表</button></form>
 <p><a class="text-link" href="/reports/export.csv?{query}">导出报表 CSV ↗</a> <button type="button" class="button secondary print-button" onclick="window.print()">打印或保存 PDF</button></p></section>
-<section class="stats report-stats">{summary}</section>
-<section class="panel report-table"><h2>按日期</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{days}</tbody></table></div></section>
+<section class="stats report-stats" id="report-summary">{summary}</section>
+<section class="panel report-table" id="report-days"><h2>按日期</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{days}</tbody></table></div></section>
 <section class="panel report-table"><h2>按月份</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{months}</tbody></table></div></section>
 <section class="panel report-table"><h2>按年份</h2><p class="muted">只统计所选日期范围内的事件，跨年查询时每年可能不是完整年度。</p><div class="table-wrap"><table><thead>{headings}</thead><tbody>{years}</tbody></table></div></section>
 <section class="panel report-table"><h2>跟踪请求设备类型</h2><p class="muted">按首次打开或点击请求的 User-Agent 粗略识别，不保存原始 User-Agent 或请求 IP。邮箱图片代理和安全扫描可能代替收件人发出请求；“未知”也包含上线前的历史记录。这不是实际阅读设备的准确分布。</p><p><a href="/reports/engagement-details.csv?{query}&amp;kind=opened">导出打开地址明细 CSV</a> · <a href="/reports/engagement-details.csv?{query}&amp;kind=clicked">导出点击地址明细 CSV</a></p><div class="table-wrap"><table><thead><tr><th>设备类型</th><th>观测到打开</th><th>观测到点击</th></tr></thead><tbody>{devices}</tbody></table></div></section>
 <section class="panel"><h2>退信与回复地址明细</h2><p class="muted">只包含 IMAP 已检测且能关联到本账号邮件的退信、回复。未检测到不等于对方没有退信或回复；日期按检测时间计算。</p><p><a href="/reports/feedback-details.csv?{query}&amp;kind=bounced">导出退信地址明细 CSV</a> · <a href="/reports/feedback-details.csv?{query}&amp;kind=replied">导出回复地址明细 CSV</a></p></section>
-<section class="panel report-table"><h2>按发件人</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{senders}</tbody></table></div></section>
-<section class="panel report-table"><h2>按批次</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{batches}</tbody></table></div></section>
-<section class="panel report-table"><h2>失败原因汇总</h2><p class="muted">按记录到的最终失败或需人工核对事件统计，与上方当前失败状态可能不同。返回码无法单独说明完整原因，请到批次的逐封日志核对详情。</p>
+<section class="panel report-table" id="report-senders"><h2>按发件人</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{senders}</tbody></table></div></section>
+<section class="panel report-table" id="report-batches"><h2>按批次</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{batches}</tbody></table></div></section>
+<section class="panel report-table" id="report-failures"><h2>失败原因汇总</h2><p class="muted">按记录到的最终失败或需人工核对事件统计，与上方当前失败状态可能不同。返回码无法单独说明完整原因，请到批次的逐封日志核对详情。</p>
 <p><a href="/reports/failures.csv?{query}">导出失败原因 CSV</a> · <a href="/reports/failure-details.csv?{query}">导出全部失败地址明细 CSV</a></p><div class="table-wrap"><table><thead><tr><th>事件</th><th>SMTP 返回码</th><th>邮件数</th><th>最近时间</th><th>处理建议</th><th>地址明细</th></tr></thead><tbody>{failures}</tbody></table></div></section>'''.format(
         start=first.isoformat(), end=last.isoformat(), query=query, summary=summary, headings=headings,
         days=day_rows or '<tr><td colspan="7">暂无记录</td></tr>',
@@ -558,17 +561,20 @@ def automations_page(user, error=""):
         '<a href="/batches/{}">查看待确认草稿</a>'.format(row["batch_id"]) if row["batch_id"]
         else '未生成：' + h(row["detail"])) for row in draft_events)
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>行为规则</h1>{alert}
+    content = '''<section class="workspace-page-head"><div><h1>触发器与自动化</h1>
+<p class="muted">通过行为或日期生成待确认草稿，再由人工核对后启动。</p></div></section>
+<nav class="workspace-section-nav" aria-label="自动化页面分区"><a href="#behavior-rules">行为规则</a><a href="#behavior-history">触发记录</a><a href="#scheduled-rules">定时规则</a><a href="#scheduled-history">定时记录</a></nav>
+<section class="panel" id="behavior-rules"><h2>行为规则</h2>{alert}
 <p>新发生的打开、点击、退订或生日事件可以给联系人加分类。打开、点击和生日还能生成使用所选模板的单人待确认草稿；须人工检查并启动，不会自动发送。</p>
 <p class="muted">生日按服务器设置的时区每天检查，同一联系人每年每条规则最多生成一次；生日规则必须选择模板。2 月 29 日只在闰年触发。打开和点击可能由代理或安全扫描触发；退订会停止排队邮件，也不能生成后续草稿。</p>
 <form method="post" action="/automations/add">{csrf}<div class="campaign-grid"><label>触发行为<select name="event_kind" required>{options}</select></label><label>添加到分类<input name="category_name" maxlength="80" required placeholder="例如：点击过产品邮件"></label><label>后续草稿模板（可选）<select name="followup_template_id"><option value="">不生成草稿</option>{template_options}</select></label></div><button class="button" type="submit">创建规则</button></form></section>
 <section class="list-section"><h2>我的规则</h2><div class="table-wrap"><table><thead><tr><th>触发行为</th><th>添加分类</th><th>草稿模板</th><th>状态</th><th>触发次数</th><th>操作</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 <section class="list-section"><h2>最近生成的草稿</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>联系人</th><th>结果</th></tr></thead><tbody>{draft_rows}</tbody></table></div></section>
-<section class="list-section"><h2>最近触发记录</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>行为</th><th>联系人与分类</th></tr></thead><tbody>{history}</tbody></table></div></section>
-<section class="panel"><h2>指定日期与循环草稿</h2><p>仅对所选联系人分类生效；指定日期填写 MM-DD（如 01-01），每周填写 1–7（周一为 1），每月填写 1–31。按配置时区检查，短月份不会顺延到月底。规则只生成待确认草稿。</p>
+<section class="list-section" id="behavior-history"><h2>最近触发记录</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>行为</th><th>联系人与分类</th></tr></thead><tbody>{history}</tbody></table></div></section>
+<section class="panel" id="scheduled-rules"><h2>指定日期与循环草稿</h2><p>仅对所选联系人分类生效；指定日期填写 MM-DD（如 01-01），每周填写 1–7（周一为 1），每月填写 1–31。按配置时区检查，短月份不会顺延到月底。规则只生成待确认草稿。</p>
 <form method="post" action="/automations/scheduled/add">{csrf}<div class="campaign-grid"><label>类型<select name="kind" required>{schedule_options}</select></label><label>日期数值<input name="schedule_value" required maxlength="5" placeholder="01-01 或 1"></label><label>目标分类<select name="target_category" required>{category_options}</select></label><label>草稿模板<select name="template_id" required>{template_options}</select></label></div><button class="button" type="submit">创建定时规则</button></form></section>
 <section class="list-section"><h2>我的定时规则</h2><div class="table-wrap"><table><thead><tr><th>类型</th><th>日期</th><th>目标分类</th><th>模板</th><th>状态</th><th>处理次数</th><th>操作</th></tr></thead><tbody>{scheduled_rows}</tbody></table></div></section>
-<section class="list-section"><h2>最近定时草稿</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>联系人</th><th>结果</th></tr></thead><tbody>{scheduled_history}</tbody></table></div></section>'''.format(
+<section class="list-section" id="scheduled-history"><h2>最近定时草稿</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>联系人</th><th>结果</th></tr></thead><tbody>{scheduled_history}</tbody></table></div></section>'''.format(
         alert=alert, csrf=csrf(user), options=options, template_options=template_options,
         schedule_options=schedule_options, category_options=category_options,
         scheduled_rows=scheduled_rows or '<tr><td colspan="7">还没有定时规则。</td></tr>',

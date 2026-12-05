@@ -215,6 +215,19 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_report_and_automation_sections_have_navigation(self):
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            report_markup = server.reports_page("sender@example.test", "2026-12-01", "2026-12-03")
+            automation_markup = server.automations_page("sender@example.test")
+            self.assertIn('href="#report-failures"', report_markup)
+            self.assertIn('id="report-days"', report_markup)
+            self.assertIn('href="#scheduled-rules"', automation_markup)
+            self.assertIn('id="behavior-rules"', automation_markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_suppression_blocks_import_and_pending_mail(self):
         core.add_suppression(self.db_path, "blocked@example.com")
         with self.assertRaises(ValueError):
