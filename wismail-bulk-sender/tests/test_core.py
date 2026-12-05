@@ -362,6 +362,25 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_automation_filter_and_missing_template_label(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO automation_rules(owner_email,event_kind,category_name,
+                              followup_template_id,enabled,created_at) VALUES (?,?,?,?,?,?)""", [
+                (owner, "open", "启用分类", 999, 1, "2026-12-01T00:00:00"),
+                (owner, "click", "暂停分类", None, 0, "2026-12-01T00:00:00")])
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.automations_page(owner, state="enabled")
+            self.assertIn("规则总数", markup)
+            self.assertIn("启用分类", markup)
+            self.assertNotIn("暂停分类", markup)
+            self.assertIn("模板已不存在", markup)
+            self.assertIn('href="/automations?state=enabled" aria-current="page"', markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_task_pagination_keeps_filters_and_bounds_page(self):
         owner = "owner@example.test"
         with core.connect(self.db_path) as db:

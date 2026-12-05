@@ -581,7 +581,7 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
     return page("联系人", content, user)
 
 
-def automations_page(user, error=""):
+def automations_page(user, error="", state=""):
     with connect(DB_PATH) as db:
         rules = db.execute("""SELECT r.*, (SELECT COUNT(*) FROM automation_runs a WHERE a.rule_id=r.id) AS runs
                               FROM automation_rules r WHERE r.owner_email=? ORDER BY r.id DESC""", (user,)).fetchall()
@@ -600,6 +600,13 @@ def automations_page(user, error=""):
                                      FROM automation_drafts d JOIN automation_rules r ON r.id=d.rule_id
                                      JOIN contacts c ON c.id=d.contact_id WHERE r.owner_email=?
                                      ORDER BY d.created_at DESC LIMIT 20""", (user,)).fetchall()
+    state = state if state in ("enabled", "paused") else ""
+    rule_count = len(rules) + len(scheduled)
+    enabled_count = sum(bool(row["enabled"]) for row in rules) + sum(bool(row["enabled"]) for row in scheduled)
+    if state:
+        expected = state == "enabled"
+        rules = [row for row in rules if bool(row["enabled"]) == expected]
+        scheduled = [row for row in scheduled if bool(row["enabled"]) == expected]
     options = ''.join('<option value="{}">{}</option>'.format(kind, h(label))
                       for kind, label in AUTOMATION_EVENTS.items())
     template_names = {row["id"]: row["name"] for row in templates}
@@ -621,7 +628,8 @@ def automations_page(user, error=""):
 <form method="post" action="/automations/toggle">{csrf}<input type="hidden" name="id" value="{id}"><input type="hidden" name="enabled" value="{next_state}"><button type="submit">{toggle}</button></form>
 <form method="post" action="/automations/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit" onclick="return confirm('删除规则不会移除已添加的联系人分类。确定删除？')">删除</button></form></td></tr>'''.format(
         event=h(AUTOMATION_EVENTS[row["event_kind"]]), category=h(row["category_name"]),
-        template=h(template_names.get(row["followup_template_id"], "仅分类")),
+        template=h(template_names.get(row["followup_template_id"],
+                                      "模板已不存在" if row["followup_template_id"] else "仅分类")),
         state="启用" if row["enabled"] else "暂停", runs=row["runs"], csrf=csrf(user), id=row["id"],
         next_state="0" if row["enabled"] else "1", toggle="暂停" if row["enabled"] else "启用") for row in rules)
     history = ''.join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
@@ -635,6 +643,8 @@ def automations_page(user, error=""):
     content = '''<section class="workspace-page-head"><div><h1>触发器与自动化</h1>
 <p class="muted">通过行为或日期生成待确认草稿，再由人工核对后启动。</p></div></section>
 <nav class="workspace-section-nav" aria-label="自动化页面分区"><a href="#behavior-rules">行为规则</a><a href="#behavior-history">触发记录</a><a href="#scheduled-rules">定时规则</a><a href="#scheduled-history">定时记录</a></nav>
+<section class="panel automation-overview"><div><strong>{rule_count}</strong><span>规则总数</span></div><div><strong>{enabled_count}</strong><span>启用中</span></div><div><strong>{paused_count}</strong><span>已暂停</span></div></section>
+<nav class="automation-filters" aria-label="规则状态筛选"><a href="/automations" {all_current}>全部</a><a href="/automations?state=enabled" {enabled_current}>启用中</a><a href="/automations?state=paused" {paused_current}>已暂停</a></nav>
 <section class="panel" id="behavior-rules"><h2>行为规则</h2>{alert}
 <p>新发生的打开、点击、退订或生日事件可以给联系人加分类。打开、点击和生日还能生成使用所选模板的单人待确认草稿；须人工检查并启动，不会自动发送。</p>
 <p class="muted">生日按服务器设置的时区每天检查，同一联系人每年每条规则最多生成一次；生日规则必须选择模板。2 月 29 日只在闰年触发。打开和点击可能由代理或安全扫描触发；退订会停止排队邮件，也不能生成后续草稿。</p>
@@ -647,6 +657,10 @@ def automations_page(user, error=""):
 <section class="list-section"><h2>我的定时规则</h2><div class="table-wrap"><table><thead><tr><th>类型</th><th>日期</th><th>目标分类</th><th>模板</th><th>状态</th><th>处理次数</th><th>操作</th></tr></thead><tbody>{scheduled_rows}</tbody></table></div></section>
 <section class="list-section" id="scheduled-history"><h2>最近定时草稿</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>联系人</th><th>结果</th></tr></thead><tbody>{scheduled_history}</tbody></table></div></section>'''.format(
         alert=alert, csrf=csrf(user), options=options, template_options=template_options,
+        rule_count=rule_count, enabled_count=enabled_count, paused_count=rule_count - enabled_count,
+        all_current='aria-current="page"' if not state else '',
+        enabled_current='aria-current="page"' if state == "enabled" else '',
+        paused_current='aria-current="page"' if state == "paused" else '',
         schedule_options=schedule_options, category_options=category_options,
         scheduled_rows=scheduled_rows or '<tr><td colspan="7">还没有定时规则。</td></tr>',
         scheduled_history=scheduled_history or '<tr><td colspan="3">还没有定时触发记录。</td></tr>',
@@ -1390,7 +1404,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"\xef\xbb\xbf" + output.getvalue().encode("utf-8"), "text/csv; charset=utf-8",
                        {"Content-Disposition": 'attachment; filename="wismail-suppressions.csv"'})
         elif path == "/automations":
-            self._send(200, automations_page(self.current_user))
+            query = parse_qs(urlparse(self.path).query)
+            self._send(200, automations_page(self.current_user, state=query.get("state", [""])[0]))
         elif path == "/campaigns":
             query = parse_qs(urlparse(self.path).query)
             self._send(200, campaigns_page(self.current_user,
