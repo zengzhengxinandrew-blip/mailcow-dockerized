@@ -18,7 +18,7 @@ import re
 import secrets
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from cryptography.fernet import Fernet
 
@@ -236,6 +236,14 @@ def reports_page(user, start="", end=""):
     def cells(row):
         return ''.join('<td>{}</td>'.format(row[key]) for key, _ in labels)
     day_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(day), cells(row)) for day, row in data["days"])
+    recent_days = list(reversed(data["days"][:14]))
+    peak = max((row["submitted"] for _, row in recent_days), default=0)
+    trend = ''.join('''<div class="report-trend-row"><time>{day}</time>
+<div class="report-trend-track" role="img" aria-label="{day}，SMTP 已接受 {count} 封">
+<span style="width:{width:.1f}%"></span></div><strong>{count}</strong></div>'''.format(
+        day=h(day), count=row["submitted"],
+        width=max(2, row["submitted"] * 100 / peak) if row["submitted"] and peak else 0)
+        for day, row in recent_days)
     month_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(month), cells(row)) for month, row in data["months"])
     year_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(year), cells(row)) for year, row in data["years"])
     device_rows = ''.join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
@@ -258,6 +266,8 @@ def reports_page(user, start="", end=""):
 <form method="get" action="/reports" class="report-filter"><label>开始日期<input type="date" name="start" value="{start}" required></label><label>结束日期<input type="date" name="end" value="{end}" required></label><button class="button" type="submit">查看报表</button></form>
 <p><a class="text-link" href="/reports/export.csv?{query}">导出报表 CSV ↗</a> <button type="button" class="button secondary print-button" onclick="window.print()">打印或保存 PDF</button></p></section>
 <section class="stats report-stats" id="report-summary">{summary}</section>
+<section class="panel report-table"><h2>每日提交趋势</h2><p class="muted">显示所选范围内最近 14 个有记录的日期；柱长按这组日期的最高值计算。SMTP 接受不代表送达。</p>
+<div class="report-trend">{trend}</div></section>
 <section class="panel report-table" id="report-days"><h2>按日期</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{days}</tbody></table></div></section>
 <section class="panel report-table"><h2>按月份</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{months}</tbody></table></div></section>
 <section class="panel report-table"><h2>按年份</h2><p class="muted">只统计所选日期范围内的事件，跨年查询时每年可能不是完整年度。</p><div class="table-wrap"><table><thead>{headings}</thead><tbody>{years}</tbody></table></div></section>
@@ -268,6 +278,7 @@ def reports_page(user, start="", end=""):
 <section class="panel report-table" id="report-failures"><h2>失败原因汇总</h2><p class="muted">按记录到的最终失败或需人工核对事件统计，与上方当前失败状态可能不同。返回码无法单独说明完整原因，请到批次的逐封日志核对详情。</p>
 <p><a href="/reports/failures.csv?{query}">导出失败原因 CSV</a> · <a href="/reports/failure-details.csv?{query}">导出全部失败地址明细 CSV</a></p><div class="table-wrap"><table><thead><tr><th>事件</th><th>SMTP 返回码</th><th>邮件数</th><th>最近时间</th><th>处理建议</th><th>地址明细</th></tr></thead><tbody>{failures}</tbody></table></div></section>'''.format(
         start=first.isoformat(), end=last.isoformat(), query=query, summary=summary, headings=headings,
+        trend=trend if peak else '<p class="muted">所选日期内尚无 SMTP 提交记录。</p>',
         days=day_rows or '<tr><td colspan="7">暂无记录</td></tr>',
         months=month_rows or '<tr><td colspan="7">暂无记录</td></tr>',
         years=year_rows or '<tr><td colspan="7">暂无记录</td></tr>',
@@ -364,23 +375,31 @@ def dashboard(error="", user="__legacy_admin__"):
     return page("发送批次", content, user)
 
 
-def tasks_page(user, source="", state="", search=""):
+def tasks_page(user, source="", state="", search="", page_number=1):
     source = source if source in ("upload", "template") else ""
     state = state if state in STATE else ""
     search = str(search or "").strip()[:100]
-    query = "SELECT * FROM batches WHERE owner_email=?"
+    try:
+        page_number = max(1, int(page_number))
+    except (TypeError, ValueError):
+        page_number = 1
+    where = " FROM batches WHERE owner_email=?"
     params = [user]
     if source:
-        query += " AND source_kind=?"
+        where += " AND source_kind=?"
         params.append(source)
     if state:
-        query += " AND state=?"
+        where += " AND state=?"
         params.append(state)
     if search:
-        query += " AND name LIKE ?"
+        where += " AND name LIKE ?"
         params.append("%" + search + "%")
     with connect(DB_PATH) as db:
-        batches = db.execute(query + " ORDER BY id DESC LIMIT 100", params).fetchall()
+        total = db.execute("SELECT COUNT(*)" + where, params).fetchone()[0]
+        pages = max(1, (total + 99) // 100)
+        page_number = min(page_number, pages)
+        batches = db.execute("SELECT *" + where + " ORDER BY id DESC LIMIT 100 OFFSET ?",
+                             params + [(page_number - 1) * 100]).fetchall()
         summaries = summaries_for(db, [batch["id"] for batch in batches])
     rows = []
     for batch in batches:
@@ -408,6 +427,11 @@ def tasks_page(user, source="", state="", search=""):
     state_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
         value=value, selected="selected" if state == value else "", label=label)
         for value, label in (("", "全部状态"),) + tuple(STATE.items()))
+    def page_link(number, label):
+        query = urlencode({"source": source, "state": state, "q": search, "page": number})
+        return '<a href="/tasks?{}">{}</a>'.format(h(query), label)
+    previous_link = page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
+    next_link = page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
     content = '''<section class="workspace-page-head"><div><h1>邮件任务管理</h1><p class="muted">两种创建方式共用发送队列、账号限额、禁发名单和逐封结果。</p></div>
 <div class="workspace-page-actions"><a class="button secondary" href="/#upload">上传文件逐封发送</a>
 <a class="button" href="/campaigns">创建模板群发</a></div></section>
@@ -416,9 +440,12 @@ def tasks_page(user, source="", state="", search=""):
 <label>任务名称<input name="q" value="{search}" placeholder="搜索任务名称"></label><button class="button" type="submit">查询</button></form>
 <div class="table-wrap"><table><thead><tr><th>任务名称</th><th>来源</th><th>状态</th><th>总邮件</th>
 <th>已提交</th><th>失败/需核对</th><th>创建时间</th><th>操作</th></tr></thead>
-<tbody>{rows}</tbody></table></div><p class="muted">显示最近 100 条符合条件的任务。已提交仅表示 SMTP 接受。</p></section>'''.format(
+<tbody>{rows}</tbody></table></div><div class="task-pagination"><p class="muted">共 {total} 条 · 第 {page_number}/{pages} 页。已提交仅表示 SMTP 接受。</p>
+<nav aria-label="任务列表翻页">{previous_link}{next_link}</nav></div></section>'''.format(
         source_options=source_options, state_options=state_options, search=h(search),
-        rows="".join(rows) if rows else '<tr><td colspan="8">暂无符合条件的任务</td></tr>')
+        rows="".join(rows) if rows else '<tr><td colspan="8">暂无符合条件的任务</td></tr>',
+        total=total, page_number=page_number, pages=pages,
+        previous_link=previous_link, next_link=next_link)
     return page("邮件任务管理", content, user)
 
 
@@ -1246,7 +1273,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/tasks":
             query = parse_qs(urlparse(self.path).query)
             self._send(200, tasks_page(self.current_user, query.get("source", [""])[0],
-                                       query.get("state", [""])[0], query.get("q", [""])[0]))
+                                       query.get("state", [""])[0], query.get("q", [""])[0],
+                                       query.get("page", ["1"])[0]))
         elif path == "/team" and SETTINGS["TEAM_ADMIN_EMAIL"]:
             if self.login_kind != "oauth" or self.current_user != SETTINGS["TEAM_ADMIN_EMAIL"]:
                 self._send(403, "无权管理子账户")

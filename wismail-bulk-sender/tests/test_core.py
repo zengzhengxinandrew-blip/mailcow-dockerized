@@ -228,6 +228,24 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_task_pagination_keeps_filters_and_bounds_page(self):
+        owner = "owner@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO batches(owner_email,name,state,created_at,source_kind)
+                              VALUES (?,'分页面任务','draft','2026-12-01T00:00:00','upload')""",
+                           [(owner,)] * 101)
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.tasks_page(owner, source="upload", search="分页面", page_number=2)
+            self.assertIn("共 101 条 · 第 2/2 页", markup)
+            self.assertIn("source=upload&amp;state=&amp;q=%E5%88%86%E9%A1%B5%E9%9D%A2&amp;page=1", markup)
+            self.assertEqual(markup.count('class="task-row-actions"'), 1)
+            bounded = server.tasks_page(owner, page_number=999)
+            self.assertIn("第 2/2 页", bounded)
+        finally:
+            server.DB_PATH = old_path
+
     def test_suppression_blocks_import_and_pending_mail(self):
         core.add_suppression(self.db_path, "blocked@example.com")
         with self.assertRaises(ValueError):

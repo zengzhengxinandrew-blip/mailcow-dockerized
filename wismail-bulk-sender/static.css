@@ -130,3 +130,11 @@
 .task-row-actions a{color:#286f9d;font-weight:700}
 .task-inline-action{border:1px solid #bdd0db;border-radius:4px;padding:5px 9px;background:#f4f8fa;color:#2b607f;font-size:12px;font-weight:700;cursor:pointer}
 .task-inline-action:hover,.task-inline-action:focus-visible{background:#e8f2f7;border-color:#8db5ca}
+.task-pagination{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:14px}
+.task-pagination p{margin:0}.task-pagination nav{display:flex;gap:8px;white-space:nowrap}
+.task-pagination a,.task-pagination nav span{padding:7px 11px;border:1px solid #d0dce3;border-radius:4px;font-size:12px}
+.task-pagination a{background:#fff;color:#286f9d;font-weight:700}.task-pagination nav span{background:#f4f6f7;color:#9aa7ad}
+.report-trend{display:grid;gap:9px;margin:18px 0 3px}.report-trend-row{display:grid;grid-template-columns:90px minmax(0,1fr) 45px;align-items:center;gap:12px;font-size:12px}
+.report-trend-row time{color:#596e7d}.report-trend-row strong{text-align:right;font-variant-numeric:tabular-nums}
+.report-trend-track{height:15px;background:#e8eef1;border-radius:2px;overflow:hidden}.report-trend-track span{display:block;height:100%;background:#287fae;border-radius:2px}
+@media(max-width:560px){.task-pagination{align-items:flex-start;flex-direction:column}.report-trend-row{grid-template-columns:74px minmax(0,1fr) 32px;gap:7px}}
