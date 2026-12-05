@@ -29,6 +29,32 @@ class CampaignTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_page_window_handles_empty_invalid_and_oversized_pages(self):
+        self.assertEqual(server.page_window(0, "bad", 50), (1, 1, 0))
+        self.assertEqual(server.page_window(101, -2, 50), (1, 3, 0))
+        self.assertEqual(server.page_window(101, 999, 50), (3, 3, 100))
+
+    def test_search_treats_sql_wildcards_as_literal_text(self):
+        owner = "sender@example.test"
+        core.create_draft(self.db_path, "报价 100%", [(1, "a@example.test", "A", "Body")], owner)
+        core.create_draft(self.db_path, "报价 1000", [(1, "b@example.test", "A", "Body")], owner)
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO templates(owner_email,name,created_at,updated_at)
+                              VALUES (?,?,?,?)""", [(owner, name, "2026-12-01T00:00:00",
+                                                      "2026-12-01T00:00:00") for name in ("模板_一", "模板A一")])
+            db.executemany("""INSERT INTO contacts(owner_email,email,name,created_at,updated_at)
+                              VALUES (?,?,?,?,?)""", [(owner, "c{}@example.test".format(i), name,
+                                                         "2026-12-01T00:00:00", "2026-12-01T00:00:00")
+                                                        for i, name in enumerate(("客户_一", "客户A一"))])
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            self.assertIn("共 1 条", server.tasks_page(owner, search="%"))
+            self.assertIn("符合条件 1 个", server.templates_page(owner, search="_"))
+            self.assertIn("符合条件 1 人", server.contacts_page(owner, search="_"))
+        finally:
+            server.DB_PATH = old_path
+
     def test_template_roundtrip_with_chinese_and_multiline_body(self):
         original = build_template()
         source = zipfile.ZipFile(io.BytesIO(original))
@@ -271,14 +297,17 @@ class CampaignTests(unittest.TestCase):
             db.execute("""INSERT INTO templates(owner_email,name,created_at,updated_at)
                           VALUES (?,?,?,?)""", ("other@example.test", "产品模板 不可见",
                                                    "2026-12-01T00:00:00", "2026-12-01T00:00:00"))
+            db.execute("""INSERT INTO template_versions(template_id,version,subject,body_text,created_at)
+                          VALUES (1,1,'主题','正文','2026-12-01T00:00:00')""")
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path
         try:
-            markup = server.templates_page(owner, search="产品模板", page_number=2)
+            markup = server.templates_page(owner, selected_id=1, selected_version=1,
+                                           search="产品模板", page_number=2)
             self.assertIn("符合条件 51 个 · 第 2/2 页", markup)
             self.assertIn("产品模板 0", markup)
             self.assertNotIn("产品模板 不可见", markup)
-            self.assertIn("q=%E4%BA%A7%E5%93%81%E6%A8%A1%E6%9D%BF&amp;page=1", markup)
+            self.assertIn("q=%E4%BA%A7%E5%93%81%E6%A8%A1%E6%9D%BF&amp;page=1&amp;id=1&amp;version=1", markup)
         finally:
             server.DB_PATH = old_path
 

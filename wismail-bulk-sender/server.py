@@ -105,6 +105,22 @@ def local_time(utc_string):
     return (value + dt.timedelta(hours=int(SETTINGS["UTC_OFFSET_HOURS"]))).strftime("%Y-%m-%d %H:%M")
 
 
+def page_window(total, requested, size):
+    """Clamp an untrusted page number and return page, page count, and SQL offset."""
+    try:
+        number = max(1, int(requested))
+    except (TypeError, ValueError):
+        number = 1
+    pages = max(1, (total + size - 1) // size)
+    number = min(number, pages)
+    return number, pages, (number - 1) * size
+
+
+def contains_pattern(value):
+    """Match literal text in SQLite LIKE, including %, _, and the escape marker."""
+    return "%" + str(value).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
 def page(title, content, user=""):
     account_link = ('<span class="top-meta">{}</span><a class="top-account" href="/account">发件授权</a>'
                     '<a class="top-account" href="/logout">退出</a>'.format(h(user))
@@ -380,10 +396,6 @@ def tasks_page(user, source="", state="", search="", page_number=1):
     source = source if source in ("upload", "template") else ""
     state = state if state in STATE else ""
     search = str(search or "").strip()[:100]
-    try:
-        page_number = max(1, int(page_number))
-    except (TypeError, ValueError):
-        page_number = 1
     where = " FROM batches WHERE owner_email=?"
     params = [user]
     if source:
@@ -393,14 +405,13 @@ def tasks_page(user, source="", state="", search="", page_number=1):
         where += " AND state=?"
         params.append(state)
     if search:
-        where += " AND name LIKE ?"
-        params.append("%" + search + "%")
+        where += " AND name LIKE ? ESCAPE '!'"
+        params.append(contains_pattern(search))
     with connect(DB_PATH) as db:
         total = db.execute("SELECT COUNT(*)" + where, params).fetchone()[0]
-        pages = max(1, (total + 99) // 100)
-        page_number = min(page_number, pages)
+        page_number, pages, offset = page_window(total, page_number, 100)
         batches = db.execute("SELECT *" + where + " ORDER BY id DESC LIMIT 100 OFFSET ?",
-                             params + [(page_number - 1) * 100]).fetchall()
+                             params + [offset]).fetchall()
         summaries = summaries_for(db, [batch["id"] for batch in batches])
     rows = []
     for batch in batches:
@@ -481,16 +492,12 @@ def suppressions_page(user, search="", error=""):
 
 def contacts_page(user, error="", search="", status="", category="", recycle=False, notice="", page_number=1):
     search = str(search or "").strip()[:100]
-    try:
-        page_number = max(1, int(page_number))
-    except (TypeError, ValueError):
-        page_number = 1
     where = " FROM contacts c WHERE c.owner_email=? AND c.deleted_at IS {}".format(
         "NOT NULL" if recycle else "NULL")
     params = [user]
     if search:
-        where += " AND (c.email LIKE ? OR c.name LIKE ?)"
-        params += ["%" + search + "%"] * 2
+        where += " AND (c.email LIKE ? ESCAPE '!' OR c.name LIKE ? ESCAPE '!')"
+        params += [contains_pattern(search)] * 2
     if status:
         where += " AND c.status=?"
         params.append(status)
@@ -499,12 +506,11 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
         params += [user, category]
     with connect(DB_PATH) as db:
         filtered_count = db.execute("SELECT COUNT(*)" + where, params).fetchone()[0]
-        pages = max(1, (filtered_count + 199) // 200)
-        page_number = min(page_number, pages)
+        page_number, pages, offset = page_window(filtered_count, page_number, 200)
         rows = db.execute("""SELECT c.*, (SELECT email FROM contacts p WHERE p.id=c.merged_into_contact_id) AS merged_to_email,
                            (SELECT group_concat(g.name, ', ') FROM contact_category_links l JOIN contact_categories g
                             ON g.id=l.category_id WHERE l.contact_id=c.id) AS categories""" + where +
-                          " ORDER BY c.id DESC LIMIT 200 OFFSET ?", params + [(page_number - 1) * 200]).fetchall()
+                          " ORDER BY c.id DESC LIMIT 200 OFFSET ?", params + [offset]).fetchall()
         categories = db.execute("""SELECT g.id,g.name,(SELECT COUNT(*) FROM contact_category_links l
                                    WHERE l.category_id=g.id) AS members FROM contact_categories g
                                    WHERE g.owner_email=? ORDER BY g.name""", (user,)).fetchall()
@@ -642,24 +648,22 @@ def automations_page(user, error=""):
 def templates_page(user, error="", selected_id=0, selected_version=None, preview_contact_id=0,
                    precheck=False, search="", page_number=1):
     search = str(search or "").strip()[:100]
-    try:
-        page_number = max(1, int(page_number))
-    except (TypeError, ValueError):
-        page_number = 1
-    list_params = [user, "%" + search + "%"]
+    list_params = [user, contains_pattern(search)]
     with connect(DB_PATH) as db:
-        template_count = db.execute("SELECT COUNT(*) FROM templates WHERE owner_email=? AND name LIKE ?",
+        template_count = db.execute("SELECT COUNT(*) FROM templates WHERE owner_email=? AND name LIKE ? ESCAPE '!'",
                                     list_params).fetchone()[0]
-        pages = max(1, (template_count + 49) // 50)
-        page_number = min(page_number, pages)
+        page_number, pages, offset = page_window(template_count, page_number, 50)
         templates = db.execute("""SELECT t.*,COALESCE((SELECT MAX(v.version) FROM template_versions v
                                   WHERE v.template_id=t.id),0) AS latest_version
-                                  FROM templates t WHERE t.owner_email=? AND t.name LIKE ?
+                                  FROM templates t WHERE t.owner_email=? AND t.name LIKE ? ESCAPE '!'
                                   ORDER BY t.updated_at DESC,t.id DESC LIMIT 50 OFFSET ?""",
-                               list_params + [(page_number - 1) * 50]).fetchall()
+                               list_params + [offset]).fetchall()
         contacts = db.execute("SELECT id,email,name FROM contacts WHERE owner_email=? AND status='subscribed' AND deleted_at IS NULL ORDER BY id DESC LIMIT 200", (user,)).fetchall()
         categories = db.execute("SELECT name FROM contact_categories WHERE owner_email=? ORDER BY name", (user,)).fetchall()
-        versions = db.execute("SELECT version,created_at FROM template_versions WHERE template_id=? ORDER BY version DESC", (selected_id,)).fetchall() if selected_id else []
+        versions = db.execute("""SELECT v.version,v.created_at FROM template_versions v
+                                 JOIN templates t ON t.id=v.template_id
+                                 WHERE v.template_id=? AND t.owner_email=? ORDER BY v.version DESC""",
+                              (selected_id, user)).fetchall() if selected_id else []
         tests = db.execute("SELECT status,created_at FROM template_test_logs WHERE template_id=? AND owner_email=? ORDER BY id DESC LIMIT 10", (selected_id, user)).fetchall() if selected_id else []
         contact = db.execute("SELECT * FROM contacts WHERE id=? AND owner_email=?", (preview_contact_id, user)).fetchone() if preview_contact_id else None
     selected = get_template(DB_PATH, user, selected_id, selected_version) if selected_id else None
@@ -669,6 +673,8 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
         query = {"q": search, "page": number}
         if selected_id:
             query["id"] = selected_id
+        if selected_version is not None:
+            query["version"] = selected_version
         return '<a href="/templates?{}">{}</a>'.format(h(urlencode(query)), label)
     previous_link = template_page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
     next_link = template_page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
