@@ -107,17 +107,45 @@ def local_time(utc_string):
 
 def page(title, content, user=""):
     account_link = ('<span class="top-meta">{}</span><a class="top-account" href="/account">发件授权</a>'
-                    '<a class="top-account" href="/logout">退出</a>'.format(h(user)) if oauth_login.configured(SETTINGS) and user
-                    else '<span class="top-meta">外贸邮件工作台 / V2</span>')
-    account_link = '<a class="top-account" href="/contacts">联系人</a><a class="top-account" href="/templates">邮件模板</a><a class="top-account" href="/campaigns">创建任务</a><a class="top-account" href="/automations">自动化</a><a class="top-account" href="/reports">统计报表</a><a class="top-account" href="/notifications">提醒</a><a class="top-account" href="/audit">操作日志</a>' + account_link
-    account_link = '<a class="top-account" href="/domains">域名状态</a>' + account_link
-    if user and user == SETTINGS["TEAM_ADMIN_EMAIL"]:
-        account_link = '<a class="top-account" href="/team">子账户</a>' + account_link
+                    '<a class="top-account" href="/logout">退出</a>'.format(h(user))
+                    if oauth_login.configured(SETTINGS) and user else
+                    '<span class="top-meta">外贸邮件工作台 / V2</span>')
+    active = {"发送批次": "/", "邮件任务管理": "/tasks", "域名状态": "/domains", "联系人": "/contacts",
+              "邮件模板": "/templates", "创建联系人任务": "/tasks",
+              "统计报表": "/reports", "自动化": "/automations", "提醒": "/notifications",
+              "操作日志": "/audit", "发件授权": "/account", "子账户": "/team",
+              "不再联系名单": "/suppressions"}.get(title, "/tasks")
+    def nav_link(href, label):
+        current = ' aria-current="page"' if active == href else ''
+        return '<a href="{}"{}>{}</a>'.format(href, current, label)
+    sidebar = '''<aside class="workspace-sidebar" aria-label="主导航"><div class="sidebar-account">{user}</div>
+<nav>{overview}<div class="sidebar-heading">邮件发送</div>
+{domains}{contacts}{templates}{tasks}{reports}{automations}
+<div class="sidebar-heading">设置中心</div>
+{account}{team}{notifications}{audit}{suppressions}</nav></aside>'''.format(
+        user=h("本地管理员" if user == "__legacy_admin__" else user), overview=nav_link("/", "概览"),
+        domains=nav_link("/domains", "发送域名管理"), contacts=nav_link("/contacts", "联系人分类管理"),
+        templates=nav_link("/templates", "邮件模板管理"), tasks=nav_link("/tasks", "邮件任务管理"),
+        reports=nav_link("/reports", "邮件发送统计"),
+        automations=nav_link("/automations", "触发器与自动化"),
+        account=nav_link("/account", "发件授权") if oauth_login.configured(SETTINGS) else "",
+        team=nav_link("/team", "子账户") if user == SETTINGS["TEAM_ADMIN_EMAIL"] else "",
+        notifications=nav_link("/notifications", "消息提醒"),
+        audit=nav_link("/audit", "操作日志"),
+        suppressions=nav_link("/suppressions", "不再联系名单")) if user else ""
+    if user:
+        body = '''<div class="workspace-frame">{sidebar}<div class="workspace-content">
+<div class="workspace-breadcrumb">概览 / {title}</div><main class="shell">{content}</main>
+<footer class="shell footer">Wismail · 已提交不代表进入客户收件箱</footer></div></div>'''.format(
+            sidebar=sidebar, title=h(title), content=content)
+    else:
+        body = '<main class="shell">{}</main><footer class="shell footer">Wismail · 已提交不代表进入客户收件箱</footer>'.format(content)
     markup = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Wismail</title>
-<link rel="stylesheet" href="/static.css"></head><body>
-<header class="topbar"><div class="shell top-inner"><a class="brand" href="/"><span class="brand-mark">W</span><span>Wismail <small>批量发送</small></span></a><div class="top-actions">{account_link}</div></div></header>
-<main class="shell">{content}</main><footer class="shell footer">Wismail · 已提交不代表进入客户收件箱</footer></body></html>'''.format(title=h(title), content=content, account_link=account_link)
+<link rel="stylesheet" href="/static.css"></head><body class="{body_class}">
+<header class="topbar"><div class="shell top-inner"><a class="brand" href="/"><span class="brand-mark">W</span><span>Wismail <small>邮件营销平台</small></span></a><div class="top-actions">{account_link}</div></div></header>
+{body}</body></html>'''.format(title=h(title), body=body, account_link=account_link,
+                           body_class="workspace-page" if user else "public-page")
     if URL_PREFIX:
         markup = markup.replace('href="/', 'href="' + URL_PREFIX + '/').replace('action="/', 'action="' + URL_PREFIX + '/')
     return markup
@@ -270,22 +298,47 @@ def event_suggestion(kind, code):
 def dashboard(error="", user="__legacy_admin__"):
     with connect(DB_PATH) as db:
         batches = db.execute("SELECT * FROM batches WHERE owner_email=? ORDER BY id DESC LIMIT 50", (user,)).fetchall()
+        task_counts = db.execute("""SELECT COUNT(*) AS total,
+            SUM(source_kind='template') AS template,
+            SUM(source_kind='upload') AS upload
+            FROM batches WHERE owner_email=?""", (user,)).fetchone()
+        summary_rows = db.execute("""SELECT m.batch_id,COUNT(*) AS total,
+            SUM(m.status='queued') AS queued, SUM(m.submitted_at IS NOT NULL) AS submitted,
+            SUM(m.opened_at IS NOT NULL) AS opened, SUM(m.clicked_at IS NOT NULL) AS clicked,
+            SUM(m.status IN ('failed','needs_review')) AS failed,
+            SUM(m.status='suppressed') AS suppressed,
+            SUM(m.replied_at IS NOT NULL) AS replied, SUM(m.bounced_at IS NOT NULL) AS bounced
+            FROM messages m JOIN batches b ON b.id=m.batch_id
+            WHERE b.owner_email=? GROUP BY m.batch_id""", (user,)).fetchall()
+        batch_summaries = {row["batch_id"]: dict(row) for row in summary_rows}
         suppressions = db.execute("""SELECT recipient_email,created_at FROM suppressions
                                    WHERE owner_email IN (?, '*') ORDER BY created_at DESC LIMIT 10""", (user,)).fetchall()
         suppression_count = db.execute("SELECT COUNT(*) AS n FROM suppressions WHERE owner_email IN (?, '*')", (user,)).fetchone()["n"]
-        batch_summaries = summaries_for(db, [batch["id"] for batch in batches])
         cards = []
         for batch in batches:
             stats = batch_summaries.get(batch["id"], {"total": 0, "submitted": 0, "failed": 0})
-            cards.append('''<a class="batch-row" href="/batches/{id}"><div><span class="batch-name">{name}</span><span class="muted">创建于 {created}</span></div><div class="batch-facts"><span class="pill {state}">{state_label}</span><span>{total} 封</span><span>已提交 {submitted}</span><span>失败 {failed}</span></div></a>'''.format(
+            cards.append('''<a class="batch-row" href="/batches/{id}"><div><span class="batch-name">{name}</span><span class="muted">{source} · 创建于 {created}</span></div><div class="batch-facts"><span class="pill {state}">{state_label}</span><span>{total} 封</span><span>已提交 {submitted}</span><span>失败 {failed}</span></div></a>'''.format(
                 id=batch["id"], name=h(batch["name"]), created=local_time(batch["created_at"]),
+                source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
                 state=h(batch["state"]), state_label=STATE.get(batch["state"], batch["state"]), **stats))
     alert = '<div class="alert">{}</div>'.format(h(error).replace("\n", "<br>")) if error else ""
     account = mailbox_settings(DB_PATH, user, SETTINGS)
     ready = bool(account and all(account.get(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")))
     status = '<span class="ready">● 发件账号已配置：{}</span>'.format(h(account["SMTP_FROM"])) if ready else '<span class="not-ready">● 尚未配置发件账号；可先导入预览</span>'
-    content = '''<section class="hero"><div class="eyebrow">一行一封 · 无 AI 调用</div><h1>把写好的邮件，<br><em>按计划发出去。</em></h1><p>上传 AI Agent 在外部整理的完整邮件。Wismail 检查格式、排队发送并记录每封邮件的结果。</p></section>
-{alert}<div class="two-col"><section class="panel"><div class="panel-title"><span class="step">01</span><h2>上传邮件表格</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
+    content = '''<section class="hero"><div class="eyebrow">概览</div><h1>邮件发送工作台</h1><p>从联系人、模板到发送任务，集中查看邮件工作进度。</p></section>
+{alert}<section class="overview-metrics" aria-label="发送概况">
+<a class="overview-metric" href="/tasks"><span>邮件任务</span><strong>{task_total}</strong><small>查看全部任务 →</small></a>
+<a class="overview-metric" href="/tasks?source=template"><span>模板群发</span><strong>{template_total}</strong><small>按模板创建的任务</small></a>
+<a class="overview-metric" href="/tasks?source=upload"><span>文件逐封发送</span><strong>{upload_total}</strong><small>保留原有上传流程</small></a>
+<a class="overview-metric" href="/reports"><span>SMTP 已接受</span><strong>{submitted_total}</strong><small>失败或需核对 {failed_total} 封</small></a>
+</section>
+<section class="panel overview-actions"><div class="section-heading"><h2>快速开始</h2><span class="muted">选择工作入口</span></div>
+<div class="overview-links"><a href="/contacts"><strong>管理联系人</strong><span>导入、分类与发送状态</span></a>
+<a href="/templates"><strong>管理邮件模板</strong><span>编辑内容与版本</span></a>
+<a href="/campaigns"><strong>创建模板群发</strong><span>选择联系人和模板</span></a>
+<a href="/tasks"><strong>查看发送任务</strong><span>筛选、跟踪和处理结果</span></a></div></section>
+<div class="section-heading upload-heading"><h2>文件逐封发送</h2><span class="muted">原有上传方式</span></div>
+<div class="two-col"><section class="panel" id="upload"><div class="panel-title"><span class="step">01</span><h2>上传文件逐封发送</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
 <a class="text-link" href="/template.xlsx">下载 Excel 模板 ↗</a>
 <form method="post" action="/upload" enctype="multipart/form-data">{csrf}
 <label for="name">批次名称</label><input id="name" name="name" maxlength="120" placeholder="例如：11 月德国客户报价跟进" required>
@@ -297,11 +350,64 @@ def dashboard(error="", user="__legacy_admin__"):
 <div><form method="post" action="/suppressions">{csrf}<label for="suppression-email">添加邮箱</label><div class="inline-form"><input id="suppression-email" type="email" name="email" placeholder="buyer@example.com" required><button class="button" type="submit">加入名单</button></div></form><p><a href="/suppressions">查看与管理全部地址</a></p>
 <div class="suppression-list">{suppressions}</div></div></section>'''.format(
         alert=alert, csrf=csrf(user), status=status, limit=h(SETTINGS["DAILY_LIMIT"]),
+        task_total=task_counts["total"], template_total=task_counts["template"] or 0,
+        upload_total=task_counts["upload"] or 0,
+        submitted_total=sum(row["submitted"] or 0 for row in summary_rows),
+        failed_total=sum(row["failed"] or 0 for row in summary_rows),
         interval=h(SETTINGS["MIN_INTERVAL_SECONDS"]), hourly=h(SETTINGS["HOURLY_LIMIT"]),
         batches="".join(cards) if cards else '<div class="empty">还没有发送批次。下载模板，填好第一批邮件后上传。</div>',
         suppression_count=suppression_count,
         suppressions="".join('<div><span>{}</span><small>{}</small></div>'.format(h(x["recipient_email"]), local_time(x["created_at"])) for x in suppressions) if suppressions else '<p class="muted">名单为空</p>')
     return page("发送批次", content, user)
+
+
+def tasks_page(user, source="", state="", search=""):
+    source = source if source in ("upload", "template") else ""
+    state = state if state in STATE else ""
+    search = str(search or "").strip()[:100]
+    query = "SELECT * FROM batches WHERE owner_email=?"
+    params = [user]
+    if source:
+        query += " AND source_kind=?"
+        params.append(source)
+    if state:
+        query += " AND state=?"
+        params.append(state)
+    if search:
+        query += " AND name LIKE ?"
+        params.append("%" + search + "%")
+    with connect(DB_PATH) as db:
+        batches = db.execute(query + " ORDER BY id DESC LIMIT 100", params).fetchall()
+        summaries = summaries_for(db, [batch["id"] for batch in batches])
+    rows = []
+    for batch in batches:
+        summary = summaries.get(batch["id"], {})
+        rows.append('''<tr><td><a href="/batches/{id}">{name}</a></td><td>{source}</td>
+<td><span class="pill {state}">{state_label}</span></td><td>{total}</td><td>{submitted}</td>
+<td>{failed}</td><td>{created}</td><td><a href="/batches/{id}">查看详情</a></td></tr>'''.format(
+            id=batch["id"], name=h(batch["name"]),
+            source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
+            state=h(batch["state"]), state_label=h(STATE.get(batch["state"], batch["state"])),
+            total=summary.get("total", 0), submitted=summary.get("submitted", 0),
+            failed=summary.get("failed", 0), created=local_time(batch["created_at"])))
+    source_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
+        value=value, selected="selected" if source == value else "", label=label)
+        for value, label in (("", "全部来源"), ("template", "模板群发"), ("upload", "文件逐封发送")))
+    state_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
+        value=value, selected="selected" if state == value else "", label=label)
+        for value, label in (("", "全部状态"),) + tuple(STATE.items()))
+    content = '''<section class="workspace-page-head"><div><h1>邮件任务管理</h1><p class="muted">两种创建方式共用发送队列、账号限额、禁发名单和逐封结果。</p></div>
+<div class="workspace-page-actions"><a class="button secondary" href="/#upload">上传文件逐封发送</a>
+<a class="button" href="/campaigns">创建模板群发</a></div></section>
+<section class="panel"><h2>任务列表</h2><form class="task-filter" method="get" action="/tasks">
+<label>来源<select name="source">{source_options}</select></label><label>状态<select name="state">{state_options}</select></label>
+<label>任务名称<input name="q" value="{search}" placeholder="搜索任务名称"></label><button class="button" type="submit">查询</button></form>
+<div class="table-wrap"><table><thead><tr><th>任务名称</th><th>来源</th><th>状态</th><th>总邮件</th>
+<th>已提交</th><th>失败/需核对</th><th>创建时间</th><th>操作</th></tr></thead>
+<tbody>{rows}</tbody></table></div><p class="muted">显示最近 100 条符合条件的任务。已提交仅表示 SMTP 接受。</p></section>'''.format(
+        source_options=source_options, state_options=state_options, search=h(search),
+        rows="".join(rows) if rows else '<tr><td colspan="8">暂无符合条件的任务</td></tr>')
+    return page("邮件任务管理", content, user)
 
 
 def suppressions_page(user, search="", error=""):
@@ -736,12 +842,13 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
 <div class="table-wrap"><table><thead><tr><th>模板</th><th>总邮件</th><th>已提交</th><th>观测打开</th><th>观测点击</th><th>观测点击率</th><th>退信</th><th>回复</th></tr></thead><tbody>{rows}</tbody></table></div></section>'''.format(
             title='A/B 对比' if batch["ab_mode"] else '轮用模板结果', intro=intro,
             guidance=guidance, rows=template_rows)
-    content = '''<nav class="back"><a href="/">← 返回批次列表</a></nav><section class="batch-head"><div><div class="eyebrow">批次 #{id} · {state}</div><h1>{name}</h1><p class="muted">创建于 {created} · 发件账号 {sender}{tracking_state}</p></div><a class="text-link" href="/batches/{id}/export.csv">导出明细 CSV ↗</a></section>
+    content = '''<nav class="back"><a href="/">← 返回批次列表</a></nav><section class="batch-head"><div><div class="eyebrow">批次 #{id} · {source} · {state}</div><h1>{name}</h1><p class="muted">创建于 {created} · 发件账号 {sender}{tracking_state}</p></div><a class="text-link" href="/batches/{id}/export.csv">导出明细 CSV ↗</a></section>
 {alert}<section class="stats">{stats}</section>{flow}{controls}{copy_controls}{template_summary}<section class="list-section"><div class="section-heading"><h2>逐封结果</h2><span class="muted">已提交表示发信服务器已接受，不代表进入收件箱。</span></div>
 <div class="table-wrap"><table><thead><tr><th>行</th><th>邮件</th><th>状态</th><th>计划时间</th><th>提交时间</th><th>原因</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 <section class="list-section"><div class="section-heading"><h2>发送日志</h2><a class="text-link" href="/batches/{id}/events.csv">导出全部日志 CSV ↗</a></div><p class="muted">显示最近 30 条；部署此功能后产生的新事件才会记录。SMTP 返回码及建议仅供排查，具体原因以服务器返回信息为准。</p>
 <div class="table-wrap"><table><thead><tr><th>时间</th><th>行</th><th>事件</th><th>SMTP 码</th><th>详情</th><th>建议</th></tr></thead><tbody>{events}</tbody></table></div></section>'''.format(
         id=batch_id, state=STATE.get(batch["state"], batch["state"]), name=h(batch["name"]),
+        source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
         created=local_time(batch["created_at"]), sender=h(account["SMTP_FROM"] if account else "未配置"),
         tracking_state=h(tracking_state + reply_state + hourly_state),
         alert=alert, stats=stat_html, flow=batch_flow_html(batch, rows),
@@ -1099,6 +1206,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/":
             self._send(200, dashboard(user=self.current_user))
+        elif path == "/tasks":
+            query = parse_qs(urlparse(self.path).query)
+            self._send(200, tasks_page(self.current_user, query.get("source", [""])[0],
+                                       query.get("state", [""])[0], query.get("q", [""])[0]))
         elif path == "/team" and SETTINGS["TEAM_ADMIN_EMAIL"]:
             if self.login_kind != "oauth" or self.current_user != SETTINGS["TEAM_ADMIN_EMAIL"]:
                 self._send(403, "无权管理子账户")

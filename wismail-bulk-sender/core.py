@@ -91,6 +91,7 @@ def init_db(path):
           hourly_limit INTEGER,
           reply_to TEXT NOT NULL DEFAULT '',
           ab_mode INTEGER NOT NULL DEFAULT 0,
+          source_kind TEXT NOT NULL DEFAULT 'upload',
           track_open INTEGER NOT NULL DEFAULT 0,
           track_click INTEGER NOT NULL DEFAULT 0
         );
@@ -352,6 +353,10 @@ def init_db(path):
             db.execute("ALTER TABLE batches ADD COLUMN hourly_limit INTEGER")
         if "ab_mode" not in batch_columns:
             db.execute("ALTER TABLE batches ADD COLUMN ab_mode INTEGER NOT NULL DEFAULT 0")
+        if "source_kind" not in batch_columns:
+            db.execute("ALTER TABLE batches ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'upload'")
+            db.execute("""UPDATE batches SET source_kind='template' WHERE id IN
+                          (SELECT DISTINCT batch_id FROM messages WHERE template_id IS NOT NULL)""")
         rule_columns = [item["name"] for item in db.execute("PRAGMA table_info(automation_rules)")]
         if "followup_template_id" not in rule_columns:
             db.execute("ALTER TABLE automation_rules ADD COLUMN followup_template_id INTEGER")
@@ -497,7 +502,10 @@ def parse_upload(filename, data):
     return messages
 
 
-def create_draft(path, name, messages, owner_email="__legacy_admin__", ab_mode=False):
+def create_draft(path, name, messages, owner_email="__legacy_admin__", ab_mode=False,
+                 source_kind="upload"):
+    if source_kind not in ("upload", "template"):
+        raise ValueError("不支持的批次来源")
     with connect(path) as db:
         blocked = []
         for message in messages:
@@ -509,8 +517,10 @@ def create_draft(path, name, messages, owner_email="__legacy_admin__", ab_mode=F
                 blocked.append("第 {} 行：{} 的联系人状态禁止发送".format(row_number, recipient))
         if blocked:
             raise ValueError("上传检查未通过：\n" + "\n".join(blocked[:30]))
-        cur = db.execute("INSERT INTO batches(owner_email,name,state,created_at,ab_mode) VALUES (?,?,?,?,?)",
-                         (owner_email, name[:120] or "未命名批次", "draft", iso(utcnow()), int(bool(ab_mode))))
+        cur = db.execute("""INSERT INTO batches(owner_email,name,state,created_at,ab_mode,source_kind)
+                            VALUES (?,?,?,?,?,?)""",
+                         (owner_email, name[:120] or "未命名批次", "draft", iso(utcnow()),
+                          int(bool(ab_mode)), source_kind))
         batch_id = cur.lastrowid
         db.executemany("""INSERT INTO messages(batch_id,row_number,recipient_email,subject,body,body_html,
                            template_id,template_name,template_version,variant) VALUES (?,?,?,?,?,?,?,?,?,?)""",
@@ -523,7 +533,7 @@ def create_draft(path, name, messages, owner_email="__legacy_admin__", ab_mode=F
 def copy_batch(path, owner_email, source_id, name):
     """Copy the original content into a new draft, then recheck sending blocks."""
     with connect(path) as db:
-        source = db.execute("SELECT name FROM batches WHERE id=? AND owner_email=?",
+        source = db.execute("SELECT name,source_kind FROM batches WHERE id=? AND owner_email=?",
                             (source_id, owner_email)).fetchone()
         if not source:
             raise ValueError("批次不存在")
@@ -535,7 +545,8 @@ def copy_batch(path, owner_email, source_id, name):
     if len(rows) > MAX_ROWS:
         raise ValueError("原批次超过单批邮件上限")
     messages = [tuple(row) for row in rows]
-    return create_draft(path, name.strip() or source["name"] + "（副本）", messages, owner_email)
+    return create_draft(path, name.strip() or source["name"] + "（副本）", messages,
+                        owner_email, source_kind=source["source_kind"])
 
 
 def report_data(path, owner_email, start_date, end_date, offset_hours=8):
@@ -1019,7 +1030,7 @@ def create_contact_campaign(path, owner_email, name, template_id, category="", f
         filters["include_category"] = category
     messages = prepare_contact_campaign(path, owner_email, template_id, filters)
     ab_mode = str(filters.get("ab_mode", "")).lower() in ("1", "true")
-    return create_draft(path, name, messages, owner_email, ab_mode)
+    return create_draft(path, name, messages, owner_email, ab_mode, source_kind="template")
 
 
 def send_template_test(path, owner_email, template_id, contact_id, recipient, settings, version=None):
@@ -1154,7 +1165,8 @@ def _create_review_draft(db, owner_email, contact, template_id, name):
             reason = str(exc)[:300]
     batch_id = None
     if not reason:
-        batch_id = db.execute("INSERT INTO batches(owner_email,name,state,created_at) VALUES (?,?, 'draft',?)",
+        batch_id = db.execute("""INSERT INTO batches(owner_email,name,state,created_at,source_kind)
+                                 VALUES (?,?, 'draft',?,'template')""",
                               (owner_email, ("自动草稿：" + name)[:120], iso(utcnow()))).lastrowid
         db.execute("""INSERT INTO messages(batch_id,row_number,recipient_email,subject,body,body_html,
                       template_id,template_name,template_version) VALUES (?,?,?,?,?,?,?,?,?)""",

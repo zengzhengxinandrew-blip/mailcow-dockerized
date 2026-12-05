@@ -157,6 +157,41 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_batch_source_survives_copy_and_legacy_migration(self):
+        owner = "owner@example.test"
+        upload = core.create_draft(self.db_path, "文件任务", [(2, "file@example.test", "A", "Body")], owner)
+        template = core.create_draft(self.db_path, "模板任务", [(1, "template@example.test", "B", "Body")],
+                                     owner, source_kind="template")
+        copied = core.copy_batch(self.db_path, owner, template, "模板副本")
+        with core.connect(self.db_path) as db:
+            self.assertEqual([row[0] for row in db.execute(
+                "SELECT source_kind FROM batches WHERE id IN (?,?,?) ORDER BY id", (upload, template, copied))],
+                ["upload", "template", "template"])
+            db.execute("UPDATE messages SET template_id=9 WHERE batch_id=?", (template,))
+            db.execute("ALTER TABLE batches DROP COLUMN source_kind")
+        core.init_db(self.db_path)
+        with core.connect(self.db_path) as db:
+            self.assertEqual(db.execute("SELECT source_kind FROM batches WHERE id=?", (upload,)).fetchone()[0],
+                             "upload")
+            self.assertEqual(db.execute("SELECT source_kind FROM batches WHERE id=?", (template,)).fetchone()[0],
+                             "template")
+
+    def test_task_list_filters_sources_and_escapes_names(self):
+        owner = "owner@example.test"
+        core.create_draft(self.db_path, "文件任务", [(1, "file@example.test", "A", "Body")], owner)
+        core.create_draft(self.db_path, "<模板任务>", [(1, "template@example.test", "B", "Body")],
+                          owner, source_kind="template")
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.tasks_page(owner, source="template")
+            self.assertIn("&lt;模板任务&gt;", markup)
+            self.assertNotIn("文件任务", markup)
+            self.assertIn('aria-current="page"', markup)
+            self.assertIn("模板群发", markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_suppression_blocks_import_and_pending_mail(self):
         core.add_suppression(self.db_path, "blocked@example.com")
         with self.assertRaises(ValueError):
