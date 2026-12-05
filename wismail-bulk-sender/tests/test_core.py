@@ -237,6 +237,30 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_contact_pagination_preserves_filters_and_recycle_view(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO contacts(owner_email,email,created_at,updated_at)
+                              VALUES (?,?,?,?)""", [(owner, "buyer{}@example.test".format(i),
+                                                      "2026-12-01T00:00:00", "2026-12-01T00:00:00")
+                                                     for i in range(201)])
+            db.execute("""INSERT INTO contacts(owner_email,email,deleted_at,created_at,updated_at)
+                          VALUES (?,?,?,?,?)""", (owner, "old@example.test", "2026-12-02T00:00:00",
+                                                   "2026-12-01T00:00:00", "2026-12-02T00:00:00"))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.contacts_page(owner, search="buyer", status="subscribed", page_number=2)
+            self.assertIn("符合条件 201 人 · 第 2/2 页", markup)
+            self.assertEqual(markup.count('action="/contacts/status"'), 1)
+            self.assertIn("q=buyer&amp;status=subscribed", markup)
+            recycle = server.contacts_page(owner, recycle=True)
+            self.assertIn('name="recycle" value="1"', recycle)
+            self.assertIn("old@example.test", recycle)
+            self.assertNotIn("buyer0@example.test", recycle)
+        finally:
+            server.DB_PATH = old_path
+
     def test_report_and_automation_sections_have_navigation(self):
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path
