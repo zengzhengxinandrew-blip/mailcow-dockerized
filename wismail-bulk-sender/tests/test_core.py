@@ -192,6 +192,24 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_workspace_domain_and_contact_pages_render_without_sending(self):
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            with mock.patch.object(server, "domain_health", return_value=(
+                    "example.test", [("MX", "检测到", "mail.example.test"),
+                                     ("DKIM", "未检测到", "—")])):
+                domain_markup = server.domains_page("sender@example.test")
+            self.assertIn("发送域名管理", domain_markup)
+            self.assertIn("mail.example.test", domain_markup)
+            self.assertIn('class="domain-state unresolved"', domain_markup)
+            contacts_markup = server.contacts_page("sender@example.test")
+            self.assertIn('href="#contact-categories"', contacts_markup)
+            self.assertIn('id="contact-list"', contacts_markup)
+            self.assertIn('id="contact-import"', contacts_markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_suppression_blocks_import_and_pending_mail(self):
         core.add_suppression(self.db_path, "blocked@example.com")
         with self.assertRaises(ValueError):

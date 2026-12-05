@@ -472,19 +472,22 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
     success = '<div class="alert">{}</div>'.format(h(notice)) if notice else ''
     history = ''.join('<li>{} · {} 条 · {}</li>'.format(h(row["source_name"]), row["row_count"],
                       local_time(row["created_at"])) for row in feedback_imports)
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>联系人 <small>共 {count} 人</small></h1>{alert}
+    content = '''<section class="workspace-page-head"><div><h1>联系人分类管理</h1>
+<p class="muted">共 {count} 位联系人。按分类准备受众，并持续维护退订与无效地址状态。</p></div></section>
+<nav class="workspace-section-nav" aria-label="联系人页面分区"><a href="#contact-list">联系人列表</a><a href="#contact-categories">分类管理</a><a href="#contact-import">添加与导入</a><a href="#contact-feedback">发送保护</a><a href="#contact-merge">合并联系人</a></nav>
+<section class="panel" id="contact-import"><h2>添加与导入</h2>{alert}
 <p class="muted">导入同一邮箱会合并资料；退订、投诉、无效地址和回收站状态不会被导入重置。发送前再次检查状态。</p>
 <div class="two-col"><form method="post" action="/contacts/add">{csrf}<h2>添加联系人</h2><label>邮箱</label><input type="email" name="email" required><label>姓名</label><input name="name"><label>分类（逗号分隔）</label><input name="categories"><button class="button" type="submit">保存</button></form>
 <form method="post" action="/contacts/import" enctype="multipart/form-data">{csrf}<h2>导入联系人</h2><p>CSV 或 XLSX：邮箱、姓名、性别、生日、手机、地区、分类、变量1至变量10。同一文件的重复邮箱会合并互补资料；相同字段内容冲突时拒绝整份文件。</p><input type="file" name="file" accept=".csv,.xlsx" required><button class="button" type="submit">导入并合并</button></form></div></section>
-<section class="panel"><h2>导入投诉与无效地址反馈</h2>{success}<p class="muted">仅上传已核对来源的 UTF-8 CSV。表头为「邮箱,类型」，类型填「投诉」或「无效地址」；整份文件校验通过后才会更新。会停止该账号对这些地址的排队发送，同一文件重复上传不会重复处理。</p>
+<section class="panel" id="contact-feedback"><h2>导入投诉与无效地址反馈</h2>{success}<p class="muted">仅上传已核对来源的 UTF-8 CSV。表头为「邮箱,类型」，类型填「投诉」或「无效地址」；整份文件校验通过后才会更新。会停止该账号对这些地址的排队发送，同一文件重复上传不会重复处理。</p>
 <form method="post" action="/contacts/feedback/import" enctype="multipart/form-data" onsubmit="return confirm('确认反馈文件来源可信，并停止向其中地址发送？')">{csrf}<label>反馈来源<input name="source_name" maxlength="80" placeholder="例如：邮件服务商后台导出" required></label><label>反馈 CSV<input type="file" name="file" accept=".csv" required></label><button class="button" type="submit">确认并导入</button></form>
 <h3>最近导入</h3><ul>{feedback_history}</ul></section>
-<section class="panel"><form method="get" action="/contacts"><input name="q" value="{search}" placeholder="搜索邮箱或姓名"><select name="status"><option value="">全部状态</option><option value="subscribed" {subscribed}>可发送</option><option value="unsubscribed" {unsubscribed}>退订</option><option value="complained" {complained}>投诉</option><option value="invalid" {invalid}>无效</option></select><select name="category"><option value="">全部分类</option>{options}</select><button type="submit">筛选</button></form>
+<section class="panel" id="contact-list"><h2>联系人列表</h2><form method="get" action="/contacts"><input name="q" value="{search}" placeholder="搜索邮箱或姓名"><select name="status"><option value="">全部状态</option><option value="subscribed" {subscribed}>可发送</option><option value="unsubscribed" {unsubscribed}>退订</option><option value="complained" {complained}>投诉</option><option value="invalid" {invalid}>无效</option></select><select name="category"><option value="">全部分类</option>{options}</select><button type="submit">筛选</button></form>
 <p><a href="/contacts/export.csv">导出全部联系人 CSV</a> · <a href="/contacts?recycle=1">回收站</a></p><div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th>分类</th><th>状态</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div></section>
-<section class="panel"><h2>分类管理</h2><form method="post" action="/contacts/categories/create">{csrf}<label>新分类名称<input name="name" maxlength="80" required></label><button class="button" type="submit">创建分类</button></form>
+<section class="panel" id="contact-categories"><h2>分类管理</h2><form method="post" action="/contacts/categories/create">{csrf}<label>新分类名称<input name="name" maxlength="80" required></label><button class="button" type="submit">创建分类</button></form>
 <div class="table-wrap"><table><thead><tr><th>分类</th><th>联系人</th><th>操作</th></tr></thead><tbody>{category_rows}</tbody></table></div>
 <h3>调整联系人分类</h3><p class="muted">下方联系人来自当前列表（最多 200 人）。移除分类不会改变退订、投诉或无效状态。</p><form method="post" action="/contacts/categories/assign">{csrf}<label>联系人<select name="contact_id" required>{contact_options}</select></label><label>分类<select name="category_id" required>{category_options}</select></label><label>操作<select name="action"><option value="add">添加</option><option value="remove">移除</option></select></label><button class="button" type="submit">保存</button></form></section>
-<section class="panel"><h2>合并两个邮箱的联系人</h2><p>主联系人保留邮箱与已有资料，空字段从次联系人补齐，分类合并；较严格的退订、投诉或无效状态会保留。次联系人归档并保留原记录，无法直接恢复或自动拆分。</p>
+<section class="panel" id="contact-merge"><h2>合并两个邮箱的联系人</h2><p>主联系人保留邮箱与已有资料，空字段从次联系人补齐，分类合并；较严格的退订、投诉或无效状态会保留。次联系人归档并保留原记录，无法直接恢复或自动拆分。</p>
 <form method="post" action="/contacts/merge" onsubmit="return confirm('确认将次联系人归档并合并到主联系人？此操作不能自动拆分。')">{csrf}<label>主联系人邮箱<input type="email" name="primary_email" required></label><label>次联系人邮箱<input type="email" name="secondary_email" required></label><button class="button" type="submit">确认合并</button></form></section>'''.format(
         count=count, alert=alert, success=success, feedback_history=history or '<li>尚无导入记录</li>',
         csrf=csrf(user), search=h(search), options=options,
@@ -658,7 +661,9 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
             name=h(item["filename"]), size=item["size_bytes"] / 1048576,
             csrf=csrf(user), id=item["id"]) for item in attachments)
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><nav class="template-nav" aria-label="模板页面分区"><a href="#template-editor">模板编辑</a><a href="#template-reference">参考已有模板</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h1>邮件模板</h1>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
+    content = '''<section class="workspace-page-head"><div><h1>邮件模板管理</h1><p class="muted">创建模板、预览变量并管理历史版本。</p></div>
+<div class="workspace-page-actions"><a class="button secondary" href="/campaigns">创建模板群发</a></div></section>
+<nav class="template-nav" aria-label="模板页面分区"><a href="#template-reference">模板列表</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p><ul>{list_html}</ul><a href="/templates">新建模板</a> {campaign_link}</section>
 <section class="panel" id="template-editor"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
 <div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden>
@@ -887,16 +892,33 @@ def account_page(user, error="", success=False):
 
 
 def domains_page(user):
+    if "@" not in user:
+        content = '''<section class="workspace-page-head"><div><h1>发送域名管理</h1>
+<p class="muted">登录邮箱尚未提供可检查的发件域名。</p></div></section>
+<section class="panel"><h2>配置发件身份</h2><p>请使用邮箱账号登录后查看域名解析与跟踪域名状态。</p></section>'''
+        return page("域名状态", content, user)
     domain, records = domain_health(user, SETTINGS)
-    rows = ''.join('<tr><th>{}</th><td>{}</td><td>{}</td></tr>'.format(h(label), h(state), h(detail))
-                   for label, state, detail in records)
+    detected = sum(state in ("检测到", "证书有效") for _, state, _ in records)
+    unresolved = sum(state in ("未检测到", "未配置", "无法验证", "无法查询") for _, state, _ in records)
+    rows = ''.join('''<tr><th>{label}</th><td><span class="domain-state {status}">{state}</span></td>
+<td>{detail}</td></tr>'''.format(
+        label=h(label), state=h(state), detail=h(detail),
+        status="found" if state in ("检测到", "证书有效") else "unresolved")
+        for label, state, detail in records)
     tracking = SETTINGS["TRACKING_BASE_URL"] or SETTINGS["OAUTH_BASE_URL"] or "未配置"
-    content = '''<nav class="back"><a href="/account">← 返回发件授权</a></nav>
-<section class="panel"><h1>域名状态</h1><p>发件域名：{domain}。跟踪链接源：{tracking}。</p>
-<p class="muted">以下是当前公开 DNS 和 HTTPS 的只读检查。检测到记录不代表 SPF/DKIM/DMARC 与实际发信路径匹配，也不代表邮件已送达。</p>
+    content = '''<section class="workspace-page-head"><div><h1>发送域名管理</h1>
+<p class="muted">查看当前登录邮箱的公开 DNS 与跟踪域名状态。</p></div>
+<div class="workspace-page-actions">{account_action}</div></section>
+<section class="domain-overview" aria-label="域名概况">
+<div class="panel"><span>发件域名</span><strong>{domain}</strong><small>来自当前登录邮箱</small></div>
+<div class="panel"><span>检测到的项目</span><strong>{detected}</strong><small>仅表示公开记录可被查询</small></div>
+<div class="panel"><span>待核对的项目</span><strong>{unresolved}</strong><small>包括未配置与查询失败</small></div></section>
+<section class="panel"><h2>解析与连接检查</h2><p class="muted">跟踪链接源：{tracking}。记录检测为只读结果；仍需核对 SPF/DKIM/DMARC 是否与实际发信路径一致。</p>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>状态</th><th>观测值</th></tr></thead><tbody>{rows}</tbody></table></div></section>
-<section class="panel"><h2>SMTP 登录 IP</h2><p>此页面无法从 DNS 判断邮箱服务器的登录 IP 白名单是否已启用；请在 Wismail 管理页核对发件账号的登录策略和服务器出口 IP。此处不显示“已通过”。</p></section>'''.format(
-        domain=h(domain), tracking=h(tracking), rows=rows)
+<section class="panel"><h2>发信服务器设置</h2><p>SMTP 登录 IP 白名单无法仅凭 DNS 判断。请在邮箱管理页核对发件账号的登录策略和服务器出口 IP；本页不会把它标记为“已通过”。</p></section>'''.format(
+        domain=h(domain), tracking=h(tracking), rows=rows,
+        account_action='<a class="button secondary" href="/account">查看发件授权</a>' if oauth_login.configured(SETTINGS) else '',
+        detected=detected, unresolved=unresolved)
     return page("域名状态", content, user)
 
 
