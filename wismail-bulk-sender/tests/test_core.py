@@ -342,6 +342,26 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_report_trend_includes_days_without_submissions(self):
+        owner = "sender@example.test"
+        batch_id = core.create_draft(self.db_path, "趋势任务", [
+            (1, "first@example.test", "A", "Body"),
+            (2, "second@example.test", "B", "Body")], owner)
+        with core.connect(self.db_path) as db:
+            for row_number, day in ((1, "01"), (2, "03")):
+                db.execute("""UPDATE messages SET status='submitted',submitted_at=?
+                              WHERE batch_id=? AND row_number=?""",
+                           ("2026-12-{}T01:00:00".format(day), batch_id, row_number))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.reports_page(owner, "2026-12-01", "2026-12-03")
+            self.assertIn("2026-12-02，SMTP 已接受 0 封", markup)
+            self.assertIn("2026-12-03，SMTP 已接受 1 封", markup)
+            self.assertIn('aria-label="快速选择统计日期"', markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_task_pagination_keeps_filters_and_bounds_page(self):
         owner = "owner@example.test"
         with core.connect(self.db_path) as db:

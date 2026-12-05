@@ -253,14 +253,22 @@ def reports_page(user, start="", end=""):
     def cells(row):
         return ''.join('<td>{}</td>'.format(row[key]) for key, _ in labels)
     day_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(day), cells(row)) for day, row in data["days"])
-    recent_days = list(reversed(data["days"][:14]))
-    peak = max((row["submitted"] for _, row in recent_days), default=0)
+    daily_counts = {day: row["submitted"] for day, row in data["days"]}
+    chart_start = max(first, last - dt.timedelta(days=13))
+    recent_days = [(day.isoformat(), daily_counts.get(day.isoformat(), 0))
+                   for day in (chart_start + dt.timedelta(days=offset)
+                               for offset in range((last - chart_start).days + 1))]
+    peak = max((count for _, count in recent_days), default=0)
     trend = ''.join('''<div class="report-trend-row"><time>{day}</time>
 <div class="report-trend-track" role="img" aria-label="{day}，SMTP 已接受 {count} 封">
 <span style="width:{width:.1f}%"></span></div><strong>{count}</strong></div>'''.format(
-        day=h(day), count=row["submitted"],
-        width=max(2, row["submitted"] * 100 / peak) if row["submitted"] and peak else 0)
-        for day, row in recent_days)
+        day=h(day), count=count,
+        width=max(2, count * 100 / peak) if count and peak else 0)
+        for day, count in recent_days)
+    today = (utcnow() + dt.timedelta(hours=int(SETTINGS["UTC_OFFSET_HOURS"]))).date()
+    presets = ''.join('<a href="/reports?start={}&amp;end={}">最近 {} 天</a>'.format(
+        (today - dt.timedelta(days=days - 1)).isoformat(), today.isoformat(), days)
+        for days in (7, 30, 90))
     month_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(month), cells(row)) for month, row in data["months"])
     year_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(year), cells(row)) for year, row in data["years"])
     device_rows = ''.join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
@@ -281,9 +289,10 @@ def reports_page(user, start="", end=""):
 <section class="panel" id="report-overview"><h2>统计范围与口径</h2>
 <p>以下数字按所选时区内的事件发生日期统计。SMTP 已接受只代表发信服务器收件；退信和回复依赖 IMAP 检测。打开与点击是带签名链接的首次请求，可能来自图片代理或安全扫描，不代表真人阅读。失败是当前仍处于失败或待核对状态、且最后一次尝试落在所选日期内的邮件。</p>
 <form method="get" action="/reports" class="report-filter"><label>开始日期<input type="date" name="start" value="{start}" required></label><label>结束日期<input type="date" name="end" value="{end}" required></label><button class="button" type="submit">查看报表</button></form>
+<nav class="report-presets" aria-label="快速选择统计日期">{presets}</nav>
 <p><a class="text-link" href="/reports/export.csv?{query}">导出报表 CSV ↗</a> <button type="button" class="button secondary print-button" onclick="window.print()">打印或保存 PDF</button></p></section>
 <section class="stats report-stats" id="report-summary">{summary}</section>
-<section class="panel report-table"><h2>每日提交趋势</h2><p class="muted">显示所选范围内最近 14 个有记录的日期；柱长按这组日期的最高值计算。SMTP 接受不代表送达。</p>
+<section class="panel report-table"><h2>每日提交趋势</h2><p class="muted">显示所选范围末端最近 14 天，包含没有提交记录的日期；柱长按这组日期的最高值计算。SMTP 接受不代表送达。</p>
 <div class="report-trend">{trend}</div></section>
 <section class="panel report-table" id="report-days"><h2>按日期</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{days}</tbody></table></div></section>
 <section class="panel report-table"><h2>按月份</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{months}</tbody></table></div></section>
@@ -295,7 +304,8 @@ def reports_page(user, start="", end=""):
 <section class="panel report-table" id="report-failures"><h2>失败原因汇总</h2><p class="muted">按记录到的最终失败或需人工核对事件统计，与上方当前失败状态可能不同。返回码无法单独说明完整原因，请到批次的逐封日志核对详情。</p>
 <p><a href="/reports/failures.csv?{query}">导出失败原因 CSV</a> · <a href="/reports/failure-details.csv?{query}">导出全部失败地址明细 CSV</a></p><div class="table-wrap"><table><thead><tr><th>事件</th><th>SMTP 返回码</th><th>邮件数</th><th>最近时间</th><th>处理建议</th><th>地址明细</th></tr></thead><tbody>{failures}</tbody></table></div></section>'''.format(
         start=first.isoformat(), end=last.isoformat(), query=query, summary=summary, headings=headings,
-        trend=trend if peak else '<p class="muted">所选日期内尚无 SMTP 提交记录。</p>',
+        trend=trend if peak else '<p class="muted">所选范围末端最近 14 天尚无 SMTP 提交记录。</p>',
+        presets=presets,
         days=day_rows or '<tr><td colspan="7">暂无记录</td></tr>',
         months=month_rows or '<tr><td colspan="7">暂无记录</td></tr>',
         years=year_rows or '<tr><td colspan="7">暂无记录</td></tr>',

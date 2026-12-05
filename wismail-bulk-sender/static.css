@@ -143,3 +143,6 @@
 @media(max-width:560px){.template-list-filter{align-items:stretch;flex-direction:column}}
 .task-progress{min-width:120px}.task-progress span{display:block;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .task-progress progress{display:block;width:100%;height:7px;margin-top:5px;accent-color:#287fae}
+.report-presets{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.report-presets a{padding:7px 11px;border:1px solid #c8d9e2;border-radius:4px;color:#286f9d;font-size:12px;font-weight:700;background:#f5f9fb}
+.report-presets a:hover,.report-presets a:focus-visible{background:#e7f2f7;border-color:#8db5ca}
