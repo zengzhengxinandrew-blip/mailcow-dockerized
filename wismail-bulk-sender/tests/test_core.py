@@ -282,6 +282,24 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_task_list_progress_uses_processed_message_states(self):
+        owner = "sender@example.test"
+        batch_id = core.create_draft(self.db_path, "进度任务", [
+            (1, "first@example.test", "A", "Body"),
+            (2, "second@example.test", "B", "Body")], owner)
+        with core.connect(self.db_path) as db:
+            db.execute("UPDATE messages SET status='submitted',submitted_at='2026-12-01T00:00:00' WHERE batch_id=? AND row_number=1", (batch_id,))
+            db.execute("UPDATE messages SET status='suppressed' WHERE batch_id=? AND row_number=2", (batch_id,))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.tasks_page(owner)
+            self.assertIn("2/2 · 100%", markup)
+            self.assertIn('progress value="2" max="2"', markup)
+            self.assertIn("已提交", markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_report_and_automation_sections_have_navigation(self):
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path

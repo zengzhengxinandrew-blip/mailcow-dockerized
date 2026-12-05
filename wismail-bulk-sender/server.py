@@ -165,6 +165,7 @@ def summaries_for(db, batch_ids):
         SUM(opened_at IS NOT NULL) AS opened, SUM(clicked_at IS NOT NULL) AS clicked,
         SUM(status IN ('failed','needs_review')) AS failed,
         SUM(status='suppressed') AS suppressed,
+        SUM(status IN ('submitted','failed','needs_review','suppressed','cancelled')) AS processed,
         SUM(replied_at IS NOT NULL) AS replied, SUM(bounced_at IS NOT NULL) AS bounced
         FROM messages WHERE batch_id IN ({}) GROUP BY batch_id""".format(placeholders), batch_ids).fetchall()
     return {row["batch_id"]: dict(row) for row in rows}
@@ -173,7 +174,7 @@ def summaries_for(db, batch_ids):
 def summary_for(db, batch_id):
     return summaries_for(db, [batch_id]).get(batch_id, {
         "total": 0, "queued": 0, "submitted": 0, "opened": 0, "clicked": 0,
-        "failed": 0, "suppressed": 0, "replied": 0, "bounced": 0})
+        "failed": 0, "suppressed": 0, "processed": 0, "replied": 0, "bounced": 0})
 
 
 def batch_flow_html(batch, rows):
@@ -404,6 +405,9 @@ def tasks_page(user, source="", state="", search="", page_number=1):
     rows = []
     for batch in batches:
         summary = summaries.get(batch["id"], {})
+        total_messages = summary.get("total", 0)
+        processed = summary.get("processed", 0) or 0
+        percent = round(100 * processed / total_messages) if total_messages else 0
         action = ''
         if batch["state"] in ("active", "paused"):
             operation = "pause" if batch["state"] == "active" else "resume"
@@ -413,12 +417,14 @@ def tasks_page(user, source="", state="", search="", page_number=1):
                 id=batch["id"], operation=operation, csrf=csrf(user),
                 label=label, name=h(batch["name"]))
         rows.append('''<tr><td><a href="/batches/{id}">{name}</a></td><td>{source}</td>
-<td><span class="pill {state}">{state_label}</span></td><td>{total}</td><td>{submitted}</td>
+<td><span class="pill {state}">{state_label}</span></td><td>{total}</td>
+<td><div class="task-progress"><span>{processed}/{total} · {percent}%</span><progress value="{processed}" max="{maximum}">{percent}%</progress></div></td><td>{submitted}</td>
 <td>{failed}</td><td>{created}</td><td><div class="task-row-actions"><a href="/batches/{id}">查看详情</a>{action}</div></td></tr>'''.format(
             id=batch["id"], name=h(batch["name"]),
             source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
             state=h(batch["state"]), state_label=h(STATE.get(batch["state"], batch["state"])),
-            total=summary.get("total", 0), submitted=summary.get("submitted", 0),
+            total=total_messages, processed=processed, percent=percent, maximum=max(total_messages, 1),
+            submitted=summary.get("submitted", 0),
             failed=summary.get("failed", 0), created=local_time(batch["created_at"]),
             action=action))
     source_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
@@ -438,12 +444,12 @@ def tasks_page(user, source="", state="", search="", page_number=1):
 <section class="panel"><h2>任务列表</h2><form class="task-filter" method="get" action="/tasks">
 <label>来源<select name="source">{source_options}</select></label><label>状态<select name="state">{state_options}</select></label>
 <label>任务名称<input name="q" value="{search}" placeholder="搜索任务名称"></label><button class="button" type="submit">查询</button></form>
-<div class="table-wrap"><table><thead><tr><th>任务名称</th><th>来源</th><th>状态</th><th>总邮件</th>
+<div class="table-wrap"><table><thead><tr><th>任务名称</th><th>来源</th><th>状态</th><th>总邮件</th><th>已处理进度</th>
 <th>已提交</th><th>失败/需核对</th><th>创建时间</th><th>操作</th></tr></thead>
 <tbody>{rows}</tbody></table></div><div class="task-pagination"><p class="muted">共 {total} 条 · 第 {page_number}/{pages} 页。已提交仅表示 SMTP 接受。</p>
 <nav aria-label="任务列表翻页">{previous_link}{next_link}</nav></div></section>'''.format(
         source_options=source_options, state_options=state_options, search=h(search),
-        rows="".join(rows) if rows else '<tr><td colspan="8">暂无符合条件的任务</td></tr>',
+        rows="".join(rows) if rows else '<tr><td colspan="9">暂无符合条件的任务</td></tr>',
         total=total, page_number=page_number, pages=pages,
         previous_link=previous_link, next_link=next_link)
     return page("邮件任务管理", content, user)
