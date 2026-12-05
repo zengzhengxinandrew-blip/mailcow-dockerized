@@ -219,6 +219,24 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_domain_selection_only_accepts_verified_sender_domains(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.execute("""INSERT INTO sender_aliases(owner_email,alias_email,verified_at)
+                          VALUES (?,?,?)""", (owner, "team@other.test", "2026-12-01T00:00:00"))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            with mock.patch.object(server, "domain_health", return_value=("other.test", [])) as check:
+                markup = server.domains_page(owner, "other.test")
+                check.assert_called_once_with("team@other.test", server.SETTINGS)
+            self.assertIn('href="/domains?domain=other.test"', markup)
+            with mock.patch.object(server, "domain_health", return_value=("example.test", [])) as check:
+                server.domains_page(owner, "untrusted.test")
+                check.assert_called_once_with(owner, server.SETTINGS)
+        finally:
+            server.DB_PATH = old_path
+
     def test_report_and_automation_sections_have_navigation(self):
         old_path = server.DB_PATH
         server.DB_PATH = self.db_path

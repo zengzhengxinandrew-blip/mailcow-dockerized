@@ -938,13 +938,28 @@ def account_page(user, error="", success=False):
     return page("发件授权", content, user)
 
 
-def domains_page(user):
+def domains_page(user, selected_domain=""):
     if "@" not in user:
         content = '''<section class="workspace-page-head"><div><h1>发送域名管理</h1>
 <p class="muted">登录邮箱尚未提供可检查的发件域名。</p></div></section>
 <section class="panel"><h2>配置发件身份</h2><p>请使用邮箱账号登录后查看域名解析与跟踪域名状态。</p></section>'''
         return page("域名状态", content, user)
-    domain, records = domain_health(user, SETTINGS)
+    owner_domain = user.rsplit("@", 1)[1].lower()
+    allowed = {owner_domain: user}
+    with connect(DB_PATH) as db:
+        aliases = db.execute("SELECT alias_email FROM sender_aliases WHERE owner_email=? ORDER BY alias_email",
+                             (user,)).fetchall()
+    for item in aliases:
+        address = item["alias_email"]
+        if "@" in address:
+            allowed.setdefault(address.rsplit("@", 1)[1].lower(), address)
+    selected_domain = str(selected_domain or "").strip().lower()
+    selected_domain = selected_domain if selected_domain in allowed else owner_domain
+    domain, records = domain_health(allowed[selected_domain], SETTINGS)
+    domain_links = ''.join('''<a href="/domains?{query}" {current}>{domain}</a>'''.format(
+        query=h(urlencode({"domain": name})), domain=h(name),
+        current='aria-current="page"' if name == selected_domain else '')
+        for name in allowed)
     detected = sum(state in ("检测到", "证书有效") for _, state, _ in records)
     unresolved = sum(state in ("未检测到", "未配置", "无法验证", "无法查询") for _, state, _ in records)
     rows = ''.join('''<tr><th>{label}</th><td><span class="domain-state {status}">{state}</span></td>
@@ -956,14 +971,16 @@ def domains_page(user):
     content = '''<section class="workspace-page-head"><div><h1>发送域名管理</h1>
 <p class="muted">查看当前登录邮箱的公开 DNS 与跟踪域名状态。</p></div>
 <div class="workspace-page-actions">{account_action}</div></section>
+<nav class="workspace-section-nav" aria-label="可检查的发件域名">{domain_links}</nav>
+<p class="muted">这里列出当前邮箱与已验证代发地址的域名。代发地址的 SMTP 验证不等于域名 DNS 已配置或邮件已送达。</p>
 <section class="domain-overview" aria-label="域名概况">
-<div class="panel"><span>发件域名</span><strong>{domain}</strong><small>来自当前登录邮箱</small></div>
+<div class="panel"><span>发件域名</span><strong>{domain}</strong><small>当前检查的域名</small></div>
 <div class="panel"><span>检测到的项目</span><strong>{detected}</strong><small>仅表示公开记录可被查询</small></div>
 <div class="panel"><span>待核对的项目</span><strong>{unresolved}</strong><small>包括未配置与查询失败</small></div></section>
 <section class="panel"><h2>解析与连接检查</h2><p class="muted">跟踪链接源：{tracking}。记录检测为只读结果；仍需核对 SPF/DKIM/DMARC 是否与实际发信路径一致。</p>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>状态</th><th>观测值</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 <section class="panel"><h2>发信服务器设置</h2><p>SMTP 登录 IP 白名单无法仅凭 DNS 判断。请在邮箱管理页核对发件账号的登录策略和服务器出口 IP；本页不会把它标记为“已通过”。</p></section>'''.format(
-        domain=h(domain), tracking=h(tracking), rows=rows,
+        domain=h(domain), domain_links=domain_links, tracking=h(tracking), rows=rows,
         account_action='<a class="button secondary" href="/account">查看发件授权</a>' if oauth_login.configured(SETTINGS) else '',
         detected=detected, unresolved=unresolved)
     return page("域名状态", content, user)
@@ -1434,7 +1451,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/account" and oauth_login.configured(SETTINGS):
             self._send(200, account_page(self.current_user))
         elif path == "/domains":
-            self._send(200, domains_page(self.current_user))
+            query = parse_qs(urlparse(self.path).query)
+            self._send(200, domains_page(self.current_user, query.get("domain", [""])[0]))
         elif path == "/audit":
             self._send(200, audit_page(self.current_user))
         elif path == "/notifications":
