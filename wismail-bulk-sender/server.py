@@ -1083,6 +1083,7 @@ def domains_page(user, selected_domain=""):
 
 
 AUDIT_LABELS = {
+    "team_invite": "邀请子账户", "team_reset": "重置子账户邀请", "team_disable": "停用子账户",
     "/account": "保存发件授权", "/account/revoke": "撤销发件授权",
     "/account/aliases/add": "添加代发地址", "/account/aliases/remove": "移除代发地址",
     "/suppressions": "添加不再联系地址", "/suppressions/remove": "移除手动不再联系项",
@@ -1111,17 +1112,40 @@ def audit_action(route):
     return ("batch." + match.group(2), int(match.group(1))) if match else (None, None)
 
 
-def audit_page(user):
+def audit_page(user, search="", page_number=1):
+    search = str(search or "").strip()[:80]
+    where = " FROM audit_events WHERE owner_email=?"
+    params = [user]
+    if search:
+        matching_actions = [action for action, label in AUDIT_LABELS.items() if search in label]
+        where += " AND (action LIKE ? ESCAPE '!'"
+        params.append(contains_pattern(search))
+        if matching_actions:
+            where += " OR action IN ({})".format(",".join("?" for _ in matching_actions))
+            params.extend(matching_actions)
+        where += ")"
     with connect(DB_PATH) as db:
-        rows = db.execute("""SELECT action,target_id,created_at FROM audit_events
-                             WHERE owner_email=? ORDER BY id DESC LIMIT 100""", (user,)).fetchall()
+        total = db.execute("SELECT count(*)" + where, params).fetchone()[0]
+        page_number, pages, offset = page_window(total, page_number, 100)
+        rows = db.execute("SELECT action,target_id,created_at" + where +
+                          " ORDER BY id DESC LIMIT ? OFFSET ?", params + [100, offset]).fetchall()
     items = ''.join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
         h(local_time(row["created_at"])), h(AUDIT_LABELS.get(row["action"], row["action"])),
         row["target_id"] if row["target_id"] is not None else "—") for row in rows)
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>操作日志</h1>
-<p class="muted">仅显示当前账号最近 100 条成功操作，记录时间、动作与批次编号；不记录密码、邮件内容或上传文件。</p>
-<div class="table-wrap"><table><thead><tr><th>时间</th><th>操作</th><th>批次编号</th></tr></thead><tbody>{}</tbody></table></div></section>'''.format(
-        items or '<tr><td colspan="3">暂无操作记录</td></tr>')
+    def page_link(number, label):
+        return '<a href="/audit?{}">{}</a>'.format(h(urlencode({"q": search, "page": number})), label)
+    previous_link = page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
+    next_link = page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
+    content = '''<section class="workspace-page-head"><div><h1>操作日志</h1>
+<p class="muted">查看当前账号的操作记录。</p></div></section><section class="panel">
+<p class="muted">记录成功操作的时间、动作与关联批次编号；不记录密码、邮件内容或上传文件。历史操作不会回填。</p>
+<form method="get" action="/audit" class="template-list-filter"><input type="search" name="q" value="{search}" placeholder="搜索操作，例如模板或联系人" aria-label="搜索操作"><button class="button" type="submit">搜索</button></form>
+<div class="table-wrap"><table><thead><tr><th>时间</th><th>操作</th><th>关联批次编号</th></tr></thead><tbody>{items}</tbody></table></div>
+<div class="task-pagination"><p class="muted">符合条件 {total} 条 · 第 {page_number}/{pages} 页 · 每页 100 条</p>
+<nav aria-label="操作日志翻页">{previous_link}{next_link}</nav></div></section>'''.format(
+        search=h(search), items=items or '<tr><td colspan="3">暂无符合条件的操作记录</td></tr>',
+        total=total, page_number=page_number, pages=pages,
+        previous_link=previous_link, next_link=next_link)
     return page("操作日志", content, user)
 
 
@@ -1564,7 +1588,9 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(urlparse(self.path).query)
             self._send(200, domains_page(self.current_user, query.get("domain", [""])[0]))
         elif path == "/audit":
-            self._send(200, audit_page(self.current_user))
+            query = parse_qs(urlparse(self.path).query)
+            self._send(200, audit_page(self.current_user, query.get("q", [""])[0],
+                                       query.get("page", ["1"])[0]))
         elif path == "/notifications":
             query = parse_qs(urlparse(self.path).query)
             self._send(200, notifications_page(self.current_user, unread=query.get("unread", [""])[0] == "1"))

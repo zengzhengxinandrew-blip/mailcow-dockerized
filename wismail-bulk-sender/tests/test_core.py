@@ -395,6 +395,29 @@ class CampaignTests(unittest.TestCase):
         self.assertNotIn("已读任务", markup)
         self.assertIn('href="/notifications?unread=1" aria-current="page"', markup)
 
+    def test_audit_search_paginates_with_account_scope(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO audit_events(owner_email,action,target_id,created_at)
+                              VALUES (?,?,?,?)""", [
+                (owner, "/templates/save", None, "2026-12-01T00:00:00") for _ in range(101)] + [
+                (owner, "/contacts/add", None, "2026-12-01T00:00:00"),
+                (owner, "custom%action", None, "2026-12-01T00:00:00"),
+                ("other@example.test", "/templates/save", None, "2026-12-01T00:00:00")])
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.audit_page(owner, search="模板", page_number=2)
+            self.assertIn("符合条件 101 条 · 第 2/2 页", markup)
+            self.assertEqual(markup.count("保存模板</td>"), 1)
+            self.assertNotIn("添加联系人</td>", markup)
+            self.assertIn('href="/audit?q=%E6%A8%A1%E6%9D%BF&amp;page=1"', markup)
+            self.assertIn("第 2/2 页", server.audit_page(owner, search="模板", page_number=999))
+            self.assertIn("符合条件 1 条", server.audit_page(owner, search="%"))
+            self.assertEqual(server.AUDIT_LABELS["team_disable"], "停用子账户")
+        finally:
+            server.DB_PATH = old_path
+
     def test_task_pagination_keeps_filters_and_bounds_page(self):
         owner = "owner@example.test"
         with core.connect(self.db_path) as db:
