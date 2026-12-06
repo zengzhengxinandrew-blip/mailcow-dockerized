@@ -242,8 +242,29 @@ def report_period(start, end):
     return first, last
 
 
-def reports_page(user, start="", end=""):
+def report_trend_buckets(first, last, daily_counts, interval="day"):
+    """Group the selected daily SMTP totals, including dates without submissions."""
+    interval = interval if interval in ("day", "week", "month") else "day"
+    buckets = {}
+    for offset in range((last - first).days + 1):
+        day = first + dt.timedelta(days=offset)
+        if interval == "week":
+            key = day - dt.timedelta(days=day.weekday())
+        elif interval == "month":
+            key = day.replace(day=1)
+        else:
+            key = day
+        buckets[key] = buckets.get(key, 0) + daily_counts.get(day.isoformat(), 0)
+    rows = list(buckets.items())
+    if interval in ("day", "week"):
+        rows = rows[-14:]
+    return [(key.strftime("%Y-%m") if interval == "month" else key.isoformat(), count)
+            for key, count in rows]
+
+
+def reports_page(user, start="", end="", interval="day"):
     first, last = report_period(start, end)
+    interval = interval if interval in ("day", "week", "month") else "day"
     data = report_data(DB_PATH, user, first, last, int(SETTINGS["UTC_OFFSET_HOURS"]))
     failures = failure_summary(DB_PATH, user, first, last, int(SETTINGS["UTC_OFFSET_HOURS"]))
     labels = (("submitted", "SMTP 已接受"), ("opened", "观测到打开"), ("clicked", "观测到点击"),
@@ -254,21 +275,25 @@ def reports_page(user, start="", end=""):
         return ''.join('<td>{}</td>'.format(row[key]) for key, _ in labels)
     day_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(day), cells(row)) for day, row in data["days"])
     daily_counts = {day: row["submitted"] for day, row in data["days"]}
-    chart_start = max(first, last - dt.timedelta(days=13))
-    recent_days = [(day.isoformat(), daily_counts.get(day.isoformat(), 0))
-                   for day in (chart_start + dt.timedelta(days=offset)
-                               for offset in range((last - chart_start).days + 1))]
-    peak = max((count for _, count in recent_days), default=0)
+    trend_rows = report_trend_buckets(first, last, daily_counts, interval)
+    peak = max((count for _, count in trend_rows), default=0)
     trend = ''.join('''<div class="report-trend-row"><time>{day}</time>
 <div class="report-trend-track" role="img" aria-label="{day}，SMTP 已接受 {count} 封">
 <span style="width:{width:.1f}%"></span></div><strong>{count}</strong></div>'''.format(
         day=h(day), count=count,
         width=max(2, count * 100 / peak) if count and peak else 0)
-        for day, count in recent_days)
+        for day, count in trend_rows)
     today = (utcnow() + dt.timedelta(hours=int(SETTINGS["UTC_OFFSET_HOURS"]))).date()
-    presets = ''.join('<a href="/reports?start={}&amp;end={}">最近 {} 天</a>'.format(
-        (today - dt.timedelta(days=days - 1)).isoformat(), today.isoformat(), days)
+    presets = ''.join('<a href="/reports?start={}&amp;end={}&amp;interval={}">最近 {} 天</a>'.format(
+        (today - dt.timedelta(days=days - 1)).isoformat(), today.isoformat(), interval, days)
         for days in (7, 30, 90))
+    trend_links = ''.join('<a href="/reports?start={}&amp;end={}&amp;interval={}"{}>{}</a>'.format(
+        first.isoformat(), last.isoformat(), kind,
+        ' aria-current="page"' if interval == kind else '', label)
+        for kind, label in (("day", "按天"), ("week", "按周"), ("month", "按月")))
+    trend_title = {"day": "每日提交趋势", "week": "每周提交趋势", "month": "每月提交趋势"}[interval]
+    trend_detail = {"day": "所选范围末端最近 14 天", "week": "所选范围末端最近 14 周（周一开始）",
+                    "month": "所选范围内的月份"}[interval]
     month_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(month), cells(row)) for month, row in data["months"])
     year_rows = ''.join('<tr><td>{}</td>{}</tr>'.format(h(year), cells(row)) for year, row in data["years"])
     device_rows = ''.join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
@@ -285,14 +310,14 @@ def reports_page(user, start="", end=""):
     headings = '<tr><th>维度</th>' + ''.join('<th>{}</th>'.format(label) for _, label in labels) + '</tr>'
     content = '''<section class="workspace-page-head"><div><h1>邮件发送统计</h1>
 <p class="muted">按日期、发件人和任务查看发送结果。</p></div></section>
-<nav class="workspace-section-nav" aria-label="报表页面分区"><a href="#report-overview">日期范围</a><a href="#report-summary">指标概况</a><a href="#report-days">日期趋势</a><a href="#report-senders">发件人</a><a href="#report-batches">任务</a><a href="#report-failures">失败诊断</a></nav>
+<nav class="workspace-section-nav" aria-label="报表页面分区"><a href="#report-overview">日期范围</a><a href="#report-summary">指标概况</a><a href="#report-trend">日期趋势</a><a href="#report-senders">发件人</a><a href="#report-batches">任务</a><a href="#report-failures">失败诊断</a></nav>
 <section class="panel" id="report-overview"><h2>统计范围与口径</h2>
 <p>以下数字按所选时区内的事件发生日期统计。SMTP 已接受只代表发信服务器收件；退信和回复依赖 IMAP 检测。打开与点击是带签名链接的首次请求，可能来自图片代理或安全扫描，不代表真人阅读。失败是当前仍处于失败或待核对状态、且最后一次尝试落在所选日期内的邮件。</p>
-<form method="get" action="/reports" class="report-filter"><label>开始日期<input type="date" name="start" value="{start}" required></label><label>结束日期<input type="date" name="end" value="{end}" required></label><button class="button" type="submit">查看报表</button></form>
+<form method="get" action="/reports" class="report-filter"><label>开始日期<input type="date" name="start" value="{start}" required></label><label>结束日期<input type="date" name="end" value="{end}" required></label><input type="hidden" name="interval" value="{interval}"><button class="button" type="submit">查看报表</button></form>
 <nav class="report-presets" aria-label="快速选择统计日期">{presets}</nav>
 <p><a class="text-link" href="/reports/export.csv?{query}">导出报表 CSV ↗</a> <button type="button" class="button secondary print-button" onclick="window.print()">打印或保存 PDF</button></p></section>
 <section class="stats report-stats" id="report-summary">{summary}</section>
-<section class="panel report-table"><h2>每日提交趋势</h2><p class="muted">显示所选范围末端最近 14 天，包含没有提交记录的日期；柱长按这组日期的最高值计算。SMTP 接受不代表送达。</p>
+<section class="panel report-table" id="report-trend"><div class="section-heading"><h2>{trend_title}</h2><nav class="automation-filters" aria-label="趋势时间单位">{trend_links}</nav></div><p class="muted">显示{trend_detail}，只统计所选日期，包含没有提交记录的日期；柱长按图中最高值计算。SMTP 接受不代表送达。</p>
 <div class="report-trend">{trend}</div></section>
 <section class="panel report-table" id="report-days"><h2>按日期</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{days}</tbody></table></div></section>
 <section class="panel report-table"><h2>按月份</h2><div class="table-wrap"><table><thead>{headings}</thead><tbody>{months}</tbody></table></div></section>
@@ -304,7 +329,8 @@ def reports_page(user, start="", end=""):
 <section class="panel report-table" id="report-failures"><h2>失败原因汇总</h2><p class="muted">按记录到的最终失败或需人工核对事件统计，与上方当前失败状态可能不同。返回码无法单独说明完整原因，请到批次的逐封日志核对详情。</p>
 <p><a href="/reports/failures.csv?{query}">导出失败原因 CSV</a> · <a href="/reports/failure-details.csv?{query}">导出全部失败地址明细 CSV</a></p><div class="table-wrap"><table><thead><tr><th>事件</th><th>SMTP 返回码</th><th>邮件数</th><th>最近时间</th><th>处理建议</th><th>地址明细</th></tr></thead><tbody>{failures}</tbody></table></div></section>'''.format(
         start=first.isoformat(), end=last.isoformat(), query=query, summary=summary, headings=headings,
-        trend=trend if peak else '<p class="muted">所选范围末端最近 14 天尚无 SMTP 提交记录。</p>',
+        interval=interval, trend_title=trend_title, trend_detail=trend_detail, trend_links=trend_links,
+        trend=trend,
         presets=presets,
         days=day_rows or '<tr><td colspan="7">暂无记录</td></tr>',
         months=month_rows or '<tr><td colspan="7">暂无记录</td></tr>',
@@ -1461,7 +1487,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 first, last = report_period(query.get("start", [""])[0], query.get("end", [""])[0])
                 if path == "/reports":
-                    self._send(200, reports_page(self.current_user, first.isoformat(), last.isoformat()))
+                    self._send(200, reports_page(self.current_user, first.isoformat(), last.isoformat(),
+                                                 query.get("interval", ["day"])[0]))
                 elif path == "/reports/export.csv":
                     data = report_data(DB_PATH, self.current_user, first, last, int(SETTINGS["UTC_OFFSET_HOURS"]))
                     output = io.StringIO()

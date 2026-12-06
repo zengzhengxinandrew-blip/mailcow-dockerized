@@ -362,6 +362,26 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_report_trend_groups_across_month_and_year_boundaries(self):
+        first, last = dt.date(2025, 12, 30), dt.date(2026, 1, 6)
+        counts = {"2025-12-31": 2, "2026-01-01": 3, "2026-01-06": 4}
+        self.assertEqual(server.report_trend_buckets(first, last, counts, "week"),
+                         [("2025-12-29", 5), ("2026-01-05", 4)])
+        self.assertEqual(server.report_trend_buckets(first, last, counts, "month"),
+                         [("2025-12", 2), ("2026-01", 7)])
+        self.assertIn(("2026-01-02", 0), server.report_trend_buckets(first, last, counts, "day"))
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.reports_page("sender@example.test", first.isoformat(), last.isoformat(), "week")
+            self.assertIn("每周提交趋势", markup)
+            self.assertIn('href="#report-trend"', markup)
+            self.assertIn('id="report-trend"', markup)
+            self.assertIn('href="/reports?start=2025-12-30&amp;end=2026-01-06&amp;interval=week" aria-current="page"', markup)
+            self.assertIn('name="interval" value="week"', markup)
+        finally:
+            server.DB_PATH = old_path
+
     def test_automation_filter_and_missing_template_label(self):
         owner = "sender@example.test"
         with core.connect(self.db_path) as db:
