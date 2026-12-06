@@ -83,6 +83,7 @@ STATUS = {
     "needs_review": "需人工核对", "cancelled": "已取消", "suppressed": "不再联系",
 }
 STATE = {"draft": "待确认", "active": "发送中", "paused": "已暂停", "completed": "已完成", "cancelled": "已取消"}
+CONTACT_STATUS = {"subscribed": "可发送", "unsubscribed": "已退订", "complained": "投诉", "invalid": "无效地址"}
 TRACKING_PIXEL = base64.b64decode("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=")
 
 
@@ -577,7 +578,8 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
                    '<form method="post" action="/contacts/status">{csrf}<input type="hidden" name="id" value="{id}"><select name="status"><option value="unsubscribed">退订</option><option value="complained">投诉</option><option value="invalid">无效地址</option></select><button type="submit">停止发送</button></form><form method="post" action="/contacts/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">回收</button></form>')
         items.append('<tr><td>{email}</td><td>{name}</td><td>{categories}</td><td>{status}</td><td>{actions}</td></tr>'.format(
             email=h(row["email"]), name=h(row["name"]), categories=h(row["categories"] or ""),
-            status=h(row["status"]), actions=actions if recycle and row["merged_into_contact_id"] else
+            status=h(CONTACT_STATUS.get(row["status"], row["status"])),
+            actions=actions if recycle and row["merged_into_contact_id"] else
             actions.format(csrf=csrf(user), id=row["id"])))
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
     success = '<div class="alert">{}</div>'.format(h(notice)) if notice else ''
@@ -729,8 +731,9 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
         tests = db.execute("SELECT status,created_at FROM template_test_logs WHERE template_id=? AND owner_email=? ORDER BY id DESC LIMIT 10", (selected_id, user)).fetchall() if selected_id else []
         contact = db.execute("SELECT * FROM contacts WHERE id=? AND owner_email=?", (preview_contact_id, user)).fetchone() if preview_contact_id else None
     selected = get_template(DB_PATH, user, selected_id, selected_version) if selected_id else None
-    list_html = ''.join('<li><a href="/templates?id={id}">{name} · v{version}</a></li>'.format(
-        id=row["id"], name=h(row["name"]), version=h(row["latest_version"])) for row in templates)
+    list_html = ''.join('<li><a href="/templates?id={id}"{current}><strong>{name} · v{version}</strong></a></li>'.format(
+        id=row["id"], name=h(row["name"]), version=h(row["latest_version"]),
+        current=' aria-current="page"' if selected_id == row["id"] else '') for row in templates)
     def template_page_link(number, label):
         query = {"q": search, "page": number}
         if selected_id:
@@ -823,7 +826,7 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
 <div class="workspace-page-actions"><a class="button secondary" href="/campaigns">创建模板群发</a></div></section>
 <nav class="template-nav" aria-label="模板页面分区"><a href="#template-reference">模板列表</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p>
 <form class="template-list-filter" method="get" action="/templates"><input name="q" value="{search}" placeholder="按模板名称搜索" aria-label="模板名称"><button class="button secondary" type="submit">搜索</button></form>
-<ul>{list_html}</ul><div class="task-pagination"><p class="muted">符合条件 {template_count} 个 · 第 {page_number}/{pages} 页</p><nav aria-label="模板列表翻页">{previous_link}{next_link}</nav></div>
+<ul class="template-list">{list_html}</ul><div class="task-pagination"><p class="muted">符合条件 {template_count} 个 · 第 {page_number}/{pages} 页</p><nav aria-label="模板列表翻页">{previous_link}{next_link}</nav></div>
 <p><a href="/templates">新建模板</a> {campaign_link}</p></section>
 <section class="panel" id="template-editor"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
