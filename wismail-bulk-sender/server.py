@@ -1113,9 +1113,12 @@ def audit_page(user):
     return page("操作日志", content, user)
 
 
-def notifications_page(user):
+def notifications_page(user, unread=False):
     failures, bounces = notification_preferences(DB_PATH, user)
     rows = list_notifications(DB_PATH, user)
+    unread_count = sum(not row["read_at"] for row in rows)
+    if unread:
+        rows = [row for row in rows if not row["read_at"]]
     items = ''.join('''<tr><td>{time}</td><td>{kind}</td><td><a href="/batches/{batch_id}">{batch}</a></td>
 <td>{recipient}</td><td>{state}</td><td>{action}</td></tr>'''.format(
         time=h(local_time(row["observed_at"])),
@@ -1124,13 +1127,19 @@ def notifications_page(user):
         state="已读" if row["read_at"] else "未读",
         action="" if row["read_at"] else '<form method="post" action="/notifications/read">{}<input type="hidden" name="id" value="{}"><button type="submit">标为已读</button></form>'.format(csrf(user), row["id"])
     ) for row in rows)
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>提醒</h1>
+    content = '''<section class="workspace-page-head"><div><h1>消息提醒</h1>
+<p class="muted">最近事件中有 {unread_count} 条未读提醒。</p></div></section><section class="panel"><h2>显示设置</h2>
 <p class="muted">显示当前账号最近 100 条发送失败、需人工核对和检测到退信的事件。SMTP 已接受不等于送达；退信依赖 IMAP 识别。提醒仅在 Wismail 页面显示。</p>
 <form method="post" action="/notifications/preferences">{csrf}<label><input type="checkbox" name="failures" value="1" {failures}>显示发送失败及需核对</label>
 <label><input type="checkbox" name="bounces" value="1" {bounces}>显示检测到的退信</label><button class="button" type="submit">保存提醒设置</button></form></section>
-<section class="panel"><h2>最近事件</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>事件</th><th>批次</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div></section>'''.format(
+<section class="panel"><div class="section-heading"><h2>最近事件</h2><nav class="automation-filters" aria-label="提醒状态筛选"><a href="/notifications" {all_current}>全部</a><a href="/notifications?unread=1" {unread_current}>未读</a></nav></div>
+<div class="table-wrap"><table><thead><tr><th>时间</th><th>事件</th><th>批次</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div></section>'''.format(
         csrf=csrf(user), failures="checked" if failures else "", bounces="checked" if bounces else "",
-        items=items or '<tr><td colspan="6">暂无符合设置的提醒</td></tr>')
+        unread_count=unread_count,
+        all_current='aria-current="page"' if not unread else '',
+        unread_current='aria-current="page"' if unread else '',
+        items=items or ('<tr><td colspan="6">暂无未读提醒</td></tr>' if unread
+                        else '<tr><td colspan="6">暂无符合设置的提醒</td></tr>'))
     return page("提醒", content, user)
 
 
@@ -1544,7 +1553,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/audit":
             self._send(200, audit_page(self.current_user))
         elif path == "/notifications":
-            self._send(200, notifications_page(self.current_user))
+            query = parse_qs(urlparse(self.path).query)
+            self._send(200, notifications_page(self.current_user, unread=query.get("unread", [""])[0] == "1"))
         elif path == "/editor.js":
             with open(os.path.join(ROOT, "editor.js"), "rb") as stream:
                 self._send(200, stream.read(), "text/javascript; charset=utf-8")

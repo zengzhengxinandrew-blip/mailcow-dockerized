@@ -381,6 +381,20 @@ class CampaignTests(unittest.TestCase):
         finally:
             server.DB_PATH = old_path
 
+    def test_notification_unread_filter_keeps_read_state(self):
+        events = [dict(id=1, observed_at="2026-12-01T00:00:00", kind="failed", batch_id=1,
+                       batch_name="未读任务", recipient_email="first@example.test", read_at=None),
+                  dict(id=2, observed_at="2026-12-02T00:00:00", kind="bounce", batch_id=2,
+                       batch_name="已读任务", recipient_email="second@example.test",
+                       read_at="2026-12-03T00:00:00")]
+        with mock.patch.object(server, "notification_preferences", return_value=(True, True)), \
+             mock.patch.object(server, "list_notifications", return_value=events):
+            markup = server.notifications_page("sender@example.test", unread=True)
+        self.assertIn("有 1 条未读提醒", markup)
+        self.assertIn("未读任务", markup)
+        self.assertNotIn("已读任务", markup)
+        self.assertIn('href="/notifications?unread=1" aria-current="page"', markup)
+
     def test_task_pagination_keeps_filters_and_bounds_page(self):
         owner = "owner@example.test"
         with core.connect(self.db_path) as db:
