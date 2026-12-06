@@ -427,6 +427,27 @@ class CampaignTests(unittest.TestCase):
         with core.connect(self.db_path) as db:
             self.assertEqual(db.execute("SELECT status FROM messages WHERE batch_id=?", (batch_id,)).fetchone()["status"], "suppressed")
 
+    def test_suppression_list_paginates_filtered_addresses(self):
+        owner = "sender@example.test"
+        with core.connect(self.db_path) as db:
+            db.executemany("""INSERT INTO suppressions(owner_email,recipient_email,reason,created_at)
+                              VALUES (?,?,?,?)""", [
+                (owner, "blocked{:03d}@example.test".format(i), "手动添加", "2026-12-01T00:00:00")
+                for i in range(201)] + [
+                ("another@example.test", "blocked-other@example.test", "手动添加", "2026-12-01T00:00:00")])
+        old_path = server.DB_PATH
+        server.DB_PATH = self.db_path
+        try:
+            markup = server.suppressions_page(owner, search="blocked", page_number=2)
+            self.assertIn("符合条件 201 个 · 第 2/2 页", markup)
+            self.assertIn("blocked200@example.test", markup)
+            self.assertNotIn("blocked000@example.test", markup)
+            self.assertNotIn("blocked-other@example.test", markup)
+            self.assertIn('href="/suppressions?q=blocked&amp;page=1"', markup)
+            self.assertIn("第 2/2 页", server.suppressions_page(owner, page_number=999))
+        finally:
+            server.DB_PATH = old_path
+
     def test_export_values_cannot_become_spreadsheet_formulas(self):
         self.assertEqual(server.csv_safe("=HYPERLINK(\"bad\")"), "'=HYPERLINK(\"bad\")")
         self.assertEqual(server.csv_safe("报价"), "报价")

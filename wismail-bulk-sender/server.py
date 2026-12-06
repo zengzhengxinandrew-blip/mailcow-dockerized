@@ -476,13 +476,18 @@ def tasks_page(user, source="", state="", search="", page_number=1):
     return page("邮件任务管理", content, user)
 
 
-def suppressions_page(user, search="", error=""):
+def suppressions_page(user, search="", error="", page_number=1):
     search = str(search or "")[:100].strip().lower()
     with connect(DB_PATH) as db:
+        count = db.execute("SELECT count(*) FROM suppressions WHERE owner_email IN (?, '*')", (user,)).fetchone()[0]
+        filtered_count = db.execute("""SELECT count(*) FROM suppressions
+                                       WHERE owner_email IN (?, '*') AND instr(recipient_email,?)>0""",
+                                    (user, search)).fetchone()[0]
+        page_number, pages, offset = page_window(filtered_count, page_number, 200)
         rows = db.execute("""SELECT owner_email,recipient_email,reason,created_at FROM suppressions
                              WHERE owner_email IN (?, '*') AND instr(recipient_email,?)>0
-                             ORDER BY created_at DESC LIMIT 200""", (user, search)).fetchall()
-        count = db.execute("SELECT count(*) FROM suppressions WHERE owner_email IN (?, '*')", (user,)).fetchone()[0]
+                             ORDER BY created_at DESC, owner_email, recipient_email LIMIT ? OFFSET ?""",
+                          (user, search, 200, offset)).fetchall()
     items = ''.join('''<tr><td>{email}</td><td>{scope}</td><td>{reason}</td><td>{time}</td><td>{action}</td></tr>'''.format(
         email=h(row["recipient_email"]), scope="全局" if row["owner_email"] == "*" else "本账号",
         reason=h(row["reason"]), time=h(local_time(row["created_at"])),
@@ -490,13 +495,20 @@ def suppressions_page(user, search="", error=""):
             csrf=csrf(user), email=h(row["recipient_email"])) if row["owner_email"] == user and row["reason"] == "手动添加" else "不可移除")
     ) for row in rows)
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ""
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>不再联系名单 <small>共 {count} 个</small></h1>{alert}
+    def page_link(number, label):
+        return '<a href="/suppressions?{}">{}</a>'.format(h(urlencode({"q": search, "page": number})), label)
+    previous_link = page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
+    next_link = page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
+    content = '''<section class="workspace-page-head"><div><h1>不再联系名单</h1><p class="muted">本账号及全局共 {count} 个禁发地址。</p></div></section><section class="panel">{alert}
 <p class="muted">显示本账号及全局禁发地址。只能移除本账号手动添加的项目；移除后，联系人退订、投诉、无效状态和已拦截的邮件不会自动恢复。</p>
 <form method="get" action="/suppressions"><label>搜索邮箱<input name="q" value="{search}"></label><button class="button" type="submit">搜索</button></form>
 <p><a href="/suppressions/export.csv">导出全部名单 CSV</a></p></section>
 <section class="panel"><div class="table-wrap"><table><thead><tr><th>邮箱</th><th>范围</th><th>原因</th><th>加入时间</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div>
-<p class="muted">页面最多显示 200 条；导出包含全部。</p></section>'''.format(
-        count=count, alert=alert, search=h(search), items=items or '<tr><td colspan="5">没有匹配地址</td></tr>')
+<div class="task-pagination"><p class="muted">符合条件 {filtered_count} 个 · 第 {page_number}/{pages} 页 · 每页 200 条；导出包含全部。</p>
+<nav aria-label="不再联系名单翻页">{previous_link}{next_link}</nav></div></section>'''.format(
+        count=count, alert=alert, search=h(search), items=items or '<tr><td colspan="5">没有匹配地址</td></tr>',
+        filtered_count=filtered_count, page_number=page_number, pages=pages,
+        previous_link=previous_link, next_link=next_link)
     return page("不再联系名单", content, user)
 
 
@@ -1397,7 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, team_page(self.current_user))
         elif path == "/suppressions":
             query = parse_qs(urlparse(self.path).query)
-            self._send(200, suppressions_page(self.current_user, query.get("q", [""])[0]))
+            self._send(200, suppressions_page(self.current_user, query.get("q", [""])[0],
+                                              page_number=query.get("page", ["1"])[0]))
         elif path == "/suppressions/export.csv":
             with connect(DB_PATH) as db:
                 rows = db.execute("""SELECT recipient_email,owner_email,reason,created_at FROM suppressions
