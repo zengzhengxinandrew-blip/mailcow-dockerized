@@ -61,7 +61,7 @@ jobs:
           elif [[ "$DEPLOY_MODE" == "deploy" ]]; then
             if [[ "$GITHUB_REF_NAME" == "feature/wismail-bulk-sender-v2" ]]; then
               ssh "${SSH_OPTS[@]}" "${SSH_KEY[@]}" "$SSH_TARGET" \
-                'cd /opt/mailcow-dockerized && git status --short && if sudo -n /bin/bash -c true >/dev/null 2>&1; then echo "sudo-bash: available"; else echo "sudo-bash: unavailable"; fi'
+                'cd /opt/mailcow-dockerized && git -c safe.directory=/opt/mailcow-dockerized status --short && if sudo -n /bin/bash -c true >/dev/null 2>&1; then echo "sudo-bash: available"; else echo "sudo-bash: unavailable"; fi'
               ssh "${SSH_OPTS[@]}" "${SSH_KEY[@]}" "$SSH_TARGET" \
                 'sudo -n /usr/local/sbin/wismail-deploy'
             else
