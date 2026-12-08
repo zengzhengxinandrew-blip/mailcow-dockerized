@@ -31,7 +31,7 @@ from core import (AUTOMATION_EVENTS, SCHEDULE_KINDS, MAX_UPLOAD_BYTES, ImapWorke
                   set_batch_state, set_contact_deleted, set_contact_status, tracking_base_url, tracking_ready,
                   list_notifications, mark_notification_read, notification_preferences, record_audit_event,
                   record_tracking_event, record_ses_feedback, save_notification_preferences, verify_tracking_token, utcnow, verify_mailbox_auth)
-from core import unsubscribe_token, verify_unsubscribe_token
+from core import verify_unsubscribe_token
 import oauth_login
 import local_accounts
 import image_store

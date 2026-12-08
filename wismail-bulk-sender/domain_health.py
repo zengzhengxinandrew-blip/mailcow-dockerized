@@ -12,7 +12,7 @@ def _records(name, kind, resolver):
         return [str(item).strip('"') for item in resolver.resolve(name, kind, lifetime=3)]
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
-    except (dns.exception.DNSException, OSError) as exc:
+    except (dns.exception.DNSException, OSError):
         return None
 
 

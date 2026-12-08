@@ -172,7 +172,7 @@ class ContactTests(unittest.TestCase):
 
     def test_category_rename_updates_automations_and_active_category_cannot_be_deleted(self):
         owner = "a@example.com"
-        contact_id = core.save_contact(self.path, owner, {"email": "buyer@example.com", "categories": "客户"})
+        core.save_contact(self.path, owner, {"email": "buyer@example.com", "categories": "客户"})
         template_id, _ = core.save_template(self.path, owner, "测试", "主题", "正文")
         core.save_automation_rule(self.path, owner, "click", "客户")
         core.save_scheduled_rule(self.path, owner, "weekly", "1", "客户", template_id)

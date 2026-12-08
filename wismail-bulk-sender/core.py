@@ -1683,8 +1683,8 @@ def set_contact_deleted(path, owner_email, contact_id, deleted):
             raise ValueError("联系人不存在")
         if not deleted and row["merged_into_contact_id"]:
             raise ValueError("已合并的联系人不能直接恢复")
-        changed = db.execute("UPDATE contacts SET deleted_at=?,updated_at=? WHERE id=? AND owner_email=?",
-                             (iso(utcnow()) if deleted else None, iso(utcnow()), contact_id, owner_email))
+        db.execute("UPDATE contacts SET deleted_at=?,updated_at=? WHERE id=? AND owner_email=?",
+                   (iso(utcnow()) if deleted else None, iso(utcnow()), contact_id, owner_email))
         if deleted:
             db.execute("""UPDATE messages SET status='suppressed',last_error='联系人已移入回收站'
                           WHERE lower(recipient_email)=? AND status='queued' AND batch_id IN
@@ -2257,7 +2257,8 @@ def dispatch_one(path, settings):
         capped_batches = set()
         blocked_owners = set()
         while not row:
-            candidates = db.execute("""SELECT m.*,b.owner_email,b.track_open,b.track_click,b.reply_to,b.hourly_limit
+            candidates = db.execute("""SELECT m.id,m.batch_id,m.sender_email,m.next_attempt_at,m.attempt_count,
+                                       b.owner_email,b.hourly_limit
                                        FROM messages m JOIN batches b ON b.id=m.batch_id
                                        WHERE m.status='queued' AND b.state='active' AND m.next_attempt_at<=?
                                        AND (m.next_attempt_at>? OR (m.next_attempt_at=? AND m.id>?))
@@ -2322,6 +2323,9 @@ def dispatch_one(path, settings):
             cursor_time, cursor_id = candidates[-1]["next_attempt_at"], candidates[-1]["id"]
         if not row:
             return False
+        row = db.execute("""SELECT m.*,b.owner_email,b.track_open,b.track_click,b.reply_to,b.hourly_limit
+                            FROM messages m JOIN batches b ON b.id=m.batch_id WHERE m.id=?""",
+                         (row["id"],)).fetchone()
         db.execute("UPDATE messages SET status='sending', attempt_count=attempt_count+1, last_attempt_at=? WHERE id=? AND status='queued'",
                    (iso(now), row["id"]))
         db.execute("INSERT INTO delivery_events(message_id,kind,observed_at,detail) VALUES (?,'attempt',?,?)",

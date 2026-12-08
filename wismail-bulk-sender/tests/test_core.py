@@ -149,6 +149,19 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM messages WHERE batch_id=?", (later,)).fetchone()[0],
                              "submitted")
 
+    def test_dispatch_keeps_selected_message_content_and_tracking_settings(self):
+        batch = core.create_draft(self.db_path, "正文检查", [
+            (1, "buyer@example.test", "主题", "纯文本正文", "<p>HTML 正文</p>")])
+        core.schedule_batch(self.db_path, batch, "now", 60, track_open=True, track_click=True,
+                            reply_to="reply@example.test", sender_email="sender@example.test")
+        with mock.patch.object(core, "_smtp_submit", return_value="<complete@example.test>") as submit:
+            self.assertTrue(core.dispatch_one(self.db_path, SETTINGS))
+        selected = submit.call_args.args[0]
+        self.assertEqual(selected["body"], "纯文本正文")
+        self.assertEqual(selected["body_html"], "<p>HTML 正文</p>")
+        self.assertEqual(selected["reply_to"], "reply@example.test")
+        self.assertEqual((selected["track_open"], selected["track_click"]), (1, 1))
+
     def test_account_hourly_limit_still_applies_to_batch(self):
         batch = core.create_draft(self.db_path, "账号上限", [
             (1, "one@example.test", "主题", "正文"),
