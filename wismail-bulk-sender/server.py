@@ -152,9 +152,9 @@ def page(title, content, user=""):
         suppressions=nav_link("/suppressions", "不再联系名单")) if user else ""
     if user:
         body = '''<div class="workspace-frame">{sidebar}<div class="workspace-content">
-<div class="workspace-breadcrumb">概览 / {title}</div><main class="shell">{content}</main>
+<div class="workspace-breadcrumb"><a href="/">工作台</a><span aria-hidden="true">/</span><span>{breadcrumb_title}</span></div><main class="shell">{content}</main>
 <footer class="shell footer">Wismail · 已提交不代表进入客户收件箱</footer></div></div>'''.format(
-            sidebar=sidebar, title=h(title), content=content)
+            sidebar=sidebar, breadcrumb_title=h("概览" if title == "发送批次" else title), content=content)
     else:
         body = '<main class="shell">{}</main><footer class="shell footer">Wismail · 已提交不代表进入客户收件箱</footer>'.format(content)
     markup = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -393,26 +393,28 @@ def dashboard(error="", user="__legacy_admin__"):
     account = mailbox_settings(DB_PATH, user, SETTINGS)
     ready = bool(account and all(account.get(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")))
     status = '<span class="ready">● 发件账号已配置：{}</span>'.format(h(account["SMTP_FROM"])) if ready else '<span class="not-ready">● 尚未配置发件账号；可先导入预览</span>'
-    content = '''<section class="hero"><div class="eyebrow">概览</div><h1>邮件发送工作台</h1><p>从联系人、模板到发送任务，集中查看邮件工作进度。</p></section>
+    content = '''<section class="hero dashboard-hero"><div class="hero-copy"><div class="eyebrow">WISMAIL / 工作台</div><h1>邮件发送工作台</h1><p>准备名单与内容，创建发送任务，跟踪每一封邮件的结果。</p>
+<div class="hero-actions"><a class="hero-primary" href="#upload">表格批量发送 <span aria-hidden="true">↗</span></a><a class="hero-secondary" href="/campaigns">创建模板群发 <span aria-hidden="true">→</span></a></div></div>
+<div class="hero-route" aria-hidden="true"><span>准备内容</span><span>检查邮件</span><span>跟踪结果</span></div></section>
 {alert}<section class="overview-metrics" aria-label="发送概况">
 <a class="overview-metric" href="/tasks"><span>邮件任务</span><strong>{task_total}</strong><small>查看全部任务 →</small></a>
 <a class="overview-metric" href="/tasks?source=template"><span>模板群发</span><strong>{template_total}</strong><small>按模板创建的任务</small></a>
 <a class="overview-metric" href="/tasks?source=upload"><span>表格批量发送</span><strong>{upload_total}</strong><small>保留原有上传流程</small></a>
 <a class="overview-metric" href="/reports"><span>SMTP 已接受</span><strong>{submitted_total}</strong><small>失败或需核对 {failed_total} 封</small></a>
 </section>
-<section class="panel overview-actions"><div class="section-heading"><h2>快速开始</h2><span class="muted">选择工作入口</span></div>
-<div class="overview-links"><a href="/contacts"><strong>管理联系人</strong><span>导入、分类与发送状态</span></a>
-<a href="/templates"><strong>管理邮件模板</strong><span>编辑内容与版本</span></a>
-<a href="/campaigns"><strong>创建模板群发</strong><span>选择联系人和模板</span></a>
-<a href="/tasks"><strong>查看发送任务</strong><span>筛选、跟踪和处理结果</span></a></div></section>
-<div class="section-heading upload-heading"><h2>表格批量发送</h2><span class="muted">原有上传方式</span></div>
-<div class="two-col"><section class="panel" id="upload"><div class="panel-title"><span class="step">01</span><h2>上传表格并发送</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
+<div class="section-heading upload-heading"><div><div class="eyebrow">上传并检查</div><h2>表格批量发送</h2></div><span class="muted">每行一封邮件，检查后再启动</span></div>
+<div class="two-col upload-grid"><section class="panel" id="upload"><div class="panel-title"><span class="step">01</span><h2>上传表格并发送</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
 <a class="text-link" href="/template.xlsx">下载 Excel 模板 ↗</a>
 <form method="post" action="/upload" enctype="multipart/form-data">{csrf}
 <label for="name">批次名称</label><input id="name" name="name" maxlength="120" placeholder="例如：11 月德国客户报价跟进" required>
 <label for="file">已填好的邮件文件</label><input id="file" name="file" type="file" accept=".xlsx,.csv" required>
 <button class="button" type="submit">上传并检查</button></form></section>
 <section class="panel side"><div class="panel-title"><span class="step">02</span><h2>检查后再发送</h2></div><ol class="process"><li>检查邮箱、主题、正文和重复邮件</li><li>逐封预览，设置开始时间与发送间隔</li><li>启动后查看提交、失败、退信和回复</li></ol><div class="config">{status}<small>每日上限 {limit} 封，每小时上限 {hourly} 封，最短发送间隔 {interval} 秒。退信和回复需要配置 IMAP。</small></div></section></div>
+<section class="panel overview-actions"><div class="section-heading"><h2>其他常用入口</h2><span class="muted">管理发送前后的工作</span></div>
+<div class="overview-links"><a href="/contacts"><strong>管理联系人</strong><span>导入、分类与发送状态</span></a>
+<a href="/templates"><strong>管理邮件模板</strong><span>编辑内容与版本</span></a>
+<a href="/campaigns"><strong>创建模板群发</strong><span>选择联系人和模板</span></a>
+<a href="/tasks"><strong>查看发送任务</strong><span>筛选、跟踪和处理结果</span></a></div></section>
 <section class="list-section"><div class="section-heading"><h2>发送批次</h2><span class="muted">最近 50 个</span></div><div class="batch-list">{batches}</div></section>
 <section class="panel suppression"><div><div class="eyebrow">发送保护</div><h2>不再联系名单 <small>共 {suppression_count} 个</small></h2><p class="muted">客户要求停止联系时，先将邮箱加入这里。已排队但未发送的邮件也会被跳过。</p></div>
 <div><form method="post" action="/suppressions">{csrf}<label for="suppression-email">添加邮箱</label><div class="inline-form"><input id="suppression-email" type="email" name="email" placeholder="buyer@example.com" required><button class="button" type="submit">加入名单</button></div></form><p><a href="/suppressions">查看与管理全部地址</a></p>
