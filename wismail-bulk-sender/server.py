@@ -387,7 +387,7 @@ def dashboard(error="", user="__legacy_admin__"):
             stats = batch_summaries.get(batch["id"], {"total": 0, "submitted": 0, "failed": 0})
             cards.append('''<a class="batch-row" href="/batches/{id}"><div><span class="batch-name">{name}</span><span class="muted">{source} · 创建于 {created}</span></div><div class="batch-facts"><span class="pill {state}">{state_label}</span><span>{total} 封</span><span>已提交 {submitted}</span><span>失败 {failed}</span></div></a>'''.format(
                 id=batch["id"], name=h(batch["name"]), created=local_time(batch["created_at"]),
-                source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
+                source="模板群发" if batch["source_kind"] == "template" else "表格批量发送",
                 state=h(batch["state"]), state_label=STATE.get(batch["state"], batch["state"]), **stats))
     alert = '<div class="alert">{}</div>'.format(h(error).replace("\n", "<br>")) if error else ""
     account = mailbox_settings(DB_PATH, user, SETTINGS)
@@ -397,7 +397,7 @@ def dashboard(error="", user="__legacy_admin__"):
 {alert}<section class="overview-metrics" aria-label="发送概况">
 <a class="overview-metric" href="/tasks"><span>邮件任务</span><strong>{task_total}</strong><small>查看全部任务 →</small></a>
 <a class="overview-metric" href="/tasks?source=template"><span>模板群发</span><strong>{template_total}</strong><small>按模板创建的任务</small></a>
-<a class="overview-metric" href="/tasks?source=upload"><span>文件逐封发送</span><strong>{upload_total}</strong><small>保留原有上传流程</small></a>
+<a class="overview-metric" href="/tasks?source=upload"><span>表格批量发送</span><strong>{upload_total}</strong><small>保留原有上传流程</small></a>
 <a class="overview-metric" href="/reports"><span>SMTP 已接受</span><strong>{submitted_total}</strong><small>失败或需核对 {failed_total} 封</small></a>
 </section>
 <section class="panel overview-actions"><div class="section-heading"><h2>快速开始</h2><span class="muted">选择工作入口</span></div>
@@ -405,8 +405,8 @@ def dashboard(error="", user="__legacy_admin__"):
 <a href="/templates"><strong>管理邮件模板</strong><span>编辑内容与版本</span></a>
 <a href="/campaigns"><strong>创建模板群发</strong><span>选择联系人和模板</span></a>
 <a href="/tasks"><strong>查看发送任务</strong><span>筛选、跟踪和处理结果</span></a></div></section>
-<div class="section-heading upload-heading"><h2>文件逐封发送</h2><span class="muted">原有上传方式</span></div>
-<div class="two-col"><section class="panel" id="upload"><div class="panel-title"><span class="step">01</span><h2>上传文件逐封发送</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
+<div class="section-heading upload-heading"><h2>表格批量发送</h2><span class="muted">原有上传方式</span></div>
+<div class="two-col"><section class="panel" id="upload"><div class="panel-title"><span class="step">01</span><h2>上传表格并发送</h2></div><p class="muted">每行填写收件邮箱、邮件主题、邮件正文。支持 .xlsx 和 UTF-8 .csv，单批最多 1000 封。</p>
 <a class="text-link" href="/template.xlsx">下载 Excel 模板 ↗</a>
 <form method="post" action="/upload" enctype="multipart/form-data">{csrf}
 <label for="name">批次名称</label><input id="name" name="name" maxlength="120" placeholder="例如：11 月德国客户报价跟进" required>
@@ -469,7 +469,7 @@ def tasks_page(user, source="", state="", search="", page_number=1):
 <td><div class="task-progress"><span>{processed}/{total} · {percent}%</span><progress value="{processed}" max="{maximum}">{percent}%</progress></div></td><td>{submitted}</td>
 <td>{failed}</td><td>{created}</td><td><div class="task-row-actions"><a href="/batches/{id}">查看详情</a>{action}</div></td></tr>'''.format(
             id=batch["id"], name=h(batch["name"]),
-            source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
+            source="模板群发" if batch["source_kind"] == "template" else "表格批量发送",
             state=h(batch["state"]), state_label=h(STATE.get(batch["state"], batch["state"])),
             total=total_messages, processed=processed, percent=percent, maximum=max(total_messages, 1),
             submitted=summary.get("submitted", 0),
@@ -477,7 +477,7 @@ def tasks_page(user, source="", state="", search="", page_number=1):
             action=action))
     source_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
         value=value, selected="selected" if source == value else "", label=label)
-        for value, label in (("", "全部来源"), ("template", "模板群发"), ("upload", "文件逐封发送")))
+        for value, label in (("", "全部来源"), ("template", "模板群发"), ("upload", "表格批量发送")))
     state_options = ''.join('<option value="{value}" {selected}>{label}</option>'.format(
         value=value, selected="selected" if state == value else "", label=label)
         for value, label in (("", "全部状态"),) + tuple(STATE.items()))
@@ -487,7 +487,7 @@ def tasks_page(user, source="", state="", search="", page_number=1):
     previous_link = page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
     next_link = page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
     content = '''<section class="workspace-page-head"><div><h1>邮件任务管理</h1><p class="muted">两种创建方式共用发送队列、账号限额、禁发名单和逐封结果。</p></div>
-<div class="workspace-page-actions"><a class="button secondary" href="/#upload">上传文件逐封发送</a>
+<div class="workspace-page-actions"><a class="button secondary" href="/#upload">新建表格批量发送</a>
 <a class="button" href="/campaigns">创建模板群发</a></div></section>
 <section class="panel"><h2>任务列表</h2><form class="task-filter" method="get" action="/tasks">
 <label>来源<select name="source">{source_options}</select></label><label>状态<select name="state">{state_options}</select></label>
@@ -1020,7 +1020,7 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
 <section class="list-section"><div class="section-heading"><h2>发送日志</h2><a class="text-link" href="/batches/{id}/events.csv">导出全部日志 CSV ↗</a></div><p class="muted">显示最近 30 条；部署此功能后产生的新事件才会记录。SMTP 返回码及建议仅供排查，具体原因以服务器返回信息为准。</p>
 <div class="table-wrap"><table><thead><tr><th>时间</th><th>行</th><th>事件</th><th>SMTP 码</th><th>详情</th><th>建议</th></tr></thead><tbody>{events}</tbody></table></div></section>'''.format(
         id=batch_id, state=STATE.get(batch["state"], batch["state"]), name=h(batch["name"]),
-        source="模板群发" if batch["source_kind"] == "template" else "文件逐封发送",
+        source="模板群发" if batch["source_kind"] == "template" else "表格批量发送",
         created=local_time(batch["created_at"]), sender=h(account["SMTP_FROM"] if account else "未配置"),
         tracking_state=h(tracking_state + reply_state + hourly_state),
         alert=alert, stats=stat_html, flow=batch_flow_html(batch, rows),
