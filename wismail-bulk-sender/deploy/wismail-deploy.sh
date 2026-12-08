@@ -47,10 +47,24 @@ if [[ ! -f wismail-bulk-sender/.env ]]; then
   echo "缺少 wismail-bulk-sender/.env，停止部署" >&2
   exit 1
 fi
-if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-  echo "服务器 tracked 文件有未提交改动，停止部署" >&2
+if ! git diff --cached --quiet; then
+  echo "服务器有暂存的 tracked 文件改动，停止部署" >&2
   exit 1
 fi
+# Previous Wismail deployments copy only the managed paths into the checked-out
+# master tree. Those paths may therefore differ from master, but must exactly
+# match the last successfully deployed revision before they can be replaced.
+while IFS= read -r -d '' path; do
+  case "$path" in
+    wismail-bulk-sender/*|docker-compose.override.yml|data/conf/nginx/site.bulk.custom|data/web/inc/vars.local.inc.php) ;;
+    *) echo "服务器存在非 Wismail 文件改动：$path" >&2; exit 1 ;;
+  esac
+  if [[ -z "$OLD_REV" ]] || ! git cat-file -e "$OLD_REV:$path" 2>/dev/null ||
+     ! cmp -s "$path" <(git show "$OLD_REV:$path"); then
+    echo "服务器 Wismail 文件与上次部署版本不符：$path" >&2
+    exit 1
+  fi
+done < <(git diff --name-only -z)
 if [[ ! -d "$BACKUP_ROOT" ]]; then
   echo "备份目录不存在，停止部署：$BACKUP_ROOT" >&2
   exit 1
