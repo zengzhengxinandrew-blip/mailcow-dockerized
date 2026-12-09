@@ -28,7 +28,7 @@ from core import (AUTOMATION_EVENTS, SCHEDULE_KINDS, MAX_UPLOAD_BYTES, ImapWorke
                   save_automation_rule, set_automation_rule, delete_automation_rule, save_scheduled_rule,
                   set_scheduled_rule, delete_scheduled_rule, save_template, send_template_test,
                   revoke_mailbox_auth, remove_manual_suppression, remove_sender_alias, verify_sender_alias, save_contact, save_mailbox_auth, schedule_batch,
-                  set_batch_state, set_contact_deleted, set_contact_status, tracking_base_url, tracking_ready,
+                  set_batch_state, set_contact_deleted, set_contact_status, reactivate_manual_contact, tracking_base_url, tracking_ready,
                   list_notifications, mark_notification_read, notification_preferences, record_audit_event,
                   record_tracking_event, record_ses_feedback, save_notification_preferences, verify_tracking_token, utcnow, verify_mailbox_auth)
 from core import verify_unsubscribe_token
@@ -542,7 +542,8 @@ def suppressions_page(user, search="", error="", page_number=1):
     return page("不再联系名单", content, user)
 
 
-def contacts_page(user, error="", search="", status="", category="", recycle=False, notice="", page_number=1):
+def contacts_page(user, error="", search="", status="", category="", recycle=False, notice="", page_number=1,
+                  saved_state=""):
     search = str(search or "").strip()[:100]
     where = " FROM contacts c WHERE c.owner_email=? AND c.deleted_at IS {}".format(
         "NOT NULL" if recycle else "NULL")
@@ -560,32 +561,59 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
         filtered_count = db.execute("SELECT COUNT(*)" + where, params).fetchone()[0]
         page_number, pages, offset = page_window(filtered_count, page_number, 200)
         rows = db.execute("""SELECT c.*, (SELECT email FROM contacts p WHERE p.id=c.merged_into_contact_id) AS merged_to_email,
+                           EXISTS(SELECT 1 FROM suppressions s WHERE s.recipient_email=c.email
+                                  AND s.owner_email IN (c.owner_email, '*')) AS suppressed,
                            (SELECT group_concat(g.name, ', ') FROM contact_category_links l JOIN contact_categories g
                             ON g.id=l.category_id WHERE l.contact_id=c.id) AS categories""" + where +
                           " ORDER BY c.id DESC LIMIT 200 OFFSET ?", params + [offset]).fetchall()
-        categories = db.execute("""SELECT g.id,g.name,(SELECT COUNT(*) FROM contact_category_links l
-                                   WHERE l.category_id=g.id) AS members FROM contact_categories g
+        categories = db.execute("""SELECT g.id,g.name,
+                                    (SELECT COUNT(*) FROM contact_category_links l JOIN contacts c ON c.id=l.contact_id
+                                     WHERE l.category_id=g.id AND c.owner_email=g.owner_email
+                                       AND c.deleted_at IS NULL) AS members,
+                                    (SELECT COUNT(*) FROM contact_category_links l JOIN contacts c ON c.id=l.contact_id
+                                     WHERE l.category_id=g.id AND c.owner_email=g.owner_email
+                                       AND c.deleted_at IS NOT NULL) AS archived
+                                    FROM contact_categories g
                                    WHERE g.owner_email=? ORDER BY g.name""", (user,)).fetchall()
-        count = db.execute("SELECT COUNT(*) AS n FROM contacts WHERE owner_email=?", (user,)).fetchone()["n"]
+        totals = db.execute("""SELECT COUNT(*) AS total,
+                              SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS archived
+                              FROM contacts WHERE owner_email=?""", (user,)).fetchone()
+        archived_count = totals["archived"] or 0
+        count = totals["total"] - archived_count
         feedback_imports = db.execute("""SELECT source_name,row_count,created_at FROM provider_feedback_imports
                                          WHERE owner_email=? ORDER BY id DESC LIMIT 5""", (user,)).fetchall()
     options = ''.join('<option value="{0}" {1}>{0}</option>'.format(h(x["name"]), 'selected' if x["name"] == category else '') for x in categories)
     category_options = ''.join('<option value="{}">{}</option>'.format(x["id"], h(x["name"])) for x in categories)
     contact_options = ''.join('<option value="{}">{}</option>'.format(x["id"], h(x["email"])) for x in rows if not recycle)
-    category_rows = ''.join('''<tr><td>{name}</td><td>{members}</td><td><form method="post" action="/contacts/categories/rename">{csrf}<input type="hidden" name="id" value="{id}"><input name="name" value="{name}" maxlength="80" required><button type="submit">重命名</button></form><form method="post" action="/contacts/categories/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit" onclick="return confirm('删除分类会移除联系人的这个分类。确定删除？')">删除</button></form></td></tr>'''.format(
-        name=h(x["name"]), members=x["members"], csrf=csrf(user), id=x["id"]) for x in categories)
+    category_rows = ''.join('''<tr><td>{name}</td><td>{members}{archived}</td><td><form method="post" action="/contacts/categories/rename">{csrf}<input type="hidden" name="id" value="{id}"><input name="name" value="{name}" maxlength="80" required><button type="submit">重命名</button></form><form method="post" action="/contacts/categories/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit" onclick="return confirm('删除分类会移除联系人的这个分类。确定删除？')">删除</button></form></td></tr>'''.format(
+        name=h(x["name"]), members=x["members"],
+        archived=' <small class="muted">（回收站 {}）</small>'.format(x["archived"]) if x["archived"] else '',
+        csrf=csrf(user), id=x["id"]) for x in categories)
     items = []
     for row in rows:
-        actions = (('已合并至 ' + h(row["merged_to_email"])) if recycle and row["merged_into_contact_id"] else
-                   '<form method="post" action="/contacts/restore">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">恢复</button></form>' if recycle else
-                   '<form method="post" action="/contacts/status">{csrf}<input type="hidden" name="id" value="{id}"><select name="status"><option value="unsubscribed">退订</option><option value="complained">投诉</option><option value="invalid">无效地址</option></select><button type="submit">停止发送</button></form><form method="post" action="/contacts/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">回收</button></form>')
-        items.append('<tr><td>{email}</td><td>{name}</td><td>{categories}</td><td>{status}</td><td>{actions}</td></tr>'.format(
+        if recycle and row["merged_into_contact_id"]:
+            actions = '已合并至 ' + h(row["merged_to_email"])
+        elif recycle:
+            actions = '''<form method="post" action="/contacts/restore">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">恢复到列表</button></form>'''.format(
+                csrf=csrf(user), id=row["id"])
+        else:
+            actions = '''<form method="post" action="/contacts/status">{csrf}<input type="hidden" name="id" value="{id}"><select name="status" aria-label="停止发送原因"><option value="unsubscribed">退订</option><option value="complained">投诉</option><option value="invalid">无效地址</option></select><button type="submit">停止发送</button></form>'''.format(
+                csrf=csrf(user), id=row["id"])
+            if row["status"] == "unsubscribed" and row["status_reason"] == "手动添加" and not row["suppressed"]:
+                actions += '''<form method="post" action="/contacts/reactivate" onsubmit="return confirm('已确认此联系人同意接收邮件？恢复可发送不会恢复已拦截的邮件。')">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">恢复可发送</button></form>'''.format(
+                    csrf=csrf(user), id=row["id"])
+            actions += '''<form method="post" action="/contacts/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit">回收</button></form>'''.format(
+                csrf=csrf(user), id=row["id"])
+        reason = '<small class="contact-status-reason">{}</small>'.format(h(row["status_reason"])) if row["status_reason"] else ''
+        items.append('<tr><td>{email}</td><td>{name}</td><td>{categories}</td><td><span class="contact-status">{status}</span>{reason}</td><td><div class="contact-row-actions">{actions}</div></td></tr>'.format(
             email=h(row["email"]), name=h(row["name"]), categories=h(row["categories"] or ""),
-            status=h(CONTACT_STATUS.get(row["status"], row["status"])),
-            actions=actions if recycle and row["merged_into_contact_id"] else
-            actions.format(csrf=csrf(user), id=row["id"])))
+            status=h(CONTACT_STATUS.get(row["status"], row["status"])), reason=reason, actions=actions))
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
     success = '<div class="alert">{}</div>'.format(h(notice)) if notice else ''
+    save_message = {"active": "联系人已保存，下面是该邮箱的记录。",
+                    "archived": "联系人资料已保存，但这个邮箱此前在回收站。点击“恢复到列表”后可在普通列表查看；原有退订、投诉或无效状态会保留。",
+                    "merged": "联系人资料已保存，但这个邮箱此前已合并至另一联系人，无法单独恢复；请在回收站查看合并记录。"}.get(saved_state, "")
+    save_notice = '<p class="contact-save-notice" role="status">{}</p>'.format(h(save_message)) if save_message else ''
     history = ''.join('<li>{} · {} 条 · {}</li>'.format(h(row["source_name"]), row["row_count"],
                       local_time(row["created_at"])) for row in feedback_imports)
     def contact_page_link(number, label):
@@ -595,24 +623,25 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
     previous_link = contact_page_link(page_number - 1, "上一页") if page_number > 1 else '<span>上一页</span>'
     next_link = contact_page_link(page_number + 1, "下一页") if page_number < pages else '<span>下一页</span>'
     content = '''<section class="workspace-page-head"><div><h1>联系人分类管理</h1>
-<p class="muted">共 {count} 位联系人。按分类准备受众，并持续维护退订与无效地址状态。</p></div></section>
+<p class="muted">联系人列表 {count} 位，回收站 {archived_count} 位。按分类准备受众，并持续维护退订与无效地址状态。</p></div></section>
 <nav class="workspace-section-nav" aria-label="联系人页面分区"><a href="#contact-list">联系人列表</a><a href="#contact-categories">分类管理</a><a href="#contact-import">添加与导入</a><a href="#contact-feedback">发送保护</a><a href="#contact-merge">合并联系人</a></nav>
 <section class="panel" id="contact-import"><h2>添加与导入</h2>{alert}
-<p class="muted">导入同一邮箱会合并资料；退订、投诉、无效地址和回收站状态不会被导入重置。发送前再次检查状态。</p>
+<p class="muted">同一邮箱会更新原有资料；如果原记录在回收站，保存后会引导你恢复到列表。移除“不再联系名单”记录不会自动取消已退订状态。</p>
 <div class="two-col"><form method="post" action="/contacts/add">{csrf}<h2>添加联系人</h2><label>邮箱</label><input type="email" name="email" required><label>姓名</label><input name="name"><label>分类（逗号分隔）</label><input name="categories"><button class="button" type="submit">保存</button></form>
 <form method="post" action="/contacts/import" enctype="multipart/form-data">{csrf}<h2>导入联系人</h2><p>CSV 或 XLSX：邮箱、姓名、性别、生日、手机、地区、分类、变量1至变量10。同一文件的重复邮箱会合并互补资料；相同字段内容冲突时拒绝整份文件。</p><input type="file" name="file" accept=".csv,.xlsx" required><button class="button" type="submit">导入并合并</button></form></div></section>
 <section class="panel" id="contact-feedback"><h2>导入投诉与无效地址反馈</h2>{success}<p class="muted">仅上传已核对来源的 UTF-8 CSV。表头为「邮箱,类型」，类型填「投诉」或「无效地址」；整份文件校验通过后才会更新。会停止该账号对这些地址的排队发送，同一文件重复上传不会重复处理。</p>
 <form method="post" action="/contacts/feedback/import" enctype="multipart/form-data" onsubmit="return confirm('确认反馈文件来源可信，并停止向其中地址发送？')">{csrf}<label>反馈来源<input name="source_name" maxlength="80" placeholder="例如：邮件服务商后台导出" required></label><label>反馈 CSV<input type="file" name="file" accept=".csv" required></label><button class="button" type="submit">确认并导入</button></form>
 <h3>最近导入</h3><ul>{feedback_history}</ul></section>
-<section class="panel" id="contact-list"><h2>联系人列表</h2><form method="get" action="/contacts">{recycle_input}<input name="q" value="{search}" placeholder="搜索邮箱或姓名"><select name="status"><option value="">全部状态</option><option value="subscribed" {subscribed}>可发送</option><option value="unsubscribed" {unsubscribed}>退订</option><option value="complained" {complained}>投诉</option><option value="invalid" {invalid}>无效</option></select><select name="category"><option value="">全部分类</option>{options}</select><button type="submit">筛选</button></form>
-<p><a href="/contacts/export.csv">导出全部联系人 CSV</a> · <a href="/contacts?recycle=1">回收站</a></p><div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th>分类</th><th>状态</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div>
+<section class="panel" id="contact-list"><h2>联系人列表</h2>{save_notice}<form method="get" action="/contacts">{recycle_input}<input name="q" value="{search}" placeholder="搜索邮箱或姓名"><select name="status"><option value="">全部状态</option><option value="subscribed" {subscribed}>可发送</option><option value="unsubscribed" {unsubscribed}>退订</option><option value="complained" {complained}>投诉</option><option value="invalid" {invalid}>无效</option></select><select name="category"><option value="">全部分类</option>{options}</select><button type="submit">筛选</button></form>
+<p><a href="/contacts/export.csv">导出全部联系人 CSV</a> · <a href="/contacts?recycle=1#contact-list">回收站（{archived_count}）</a></p><div class="table-wrap"><table class="contact-table"><thead><tr><th>邮箱</th><th>姓名</th><th>分类</th><th>状态</th><th>操作</th></tr></thead><tbody>{items}</tbody></table></div>
 <div class="task-pagination"><p class="muted">符合条件 {filtered_count} 人 · 第 {page_number}/{pages} 页</p><nav aria-label="联系人列表翻页">{previous_link}{next_link}</nav></div></section>
-<section class="panel" id="contact-categories"><h2>分类管理</h2><form method="post" action="/contacts/categories/create">{csrf}<label>新分类名称<input name="name" maxlength="80" required></label><button class="button" type="submit">创建分类</button></form>
+<section class="panel" id="contact-categories"><h2>分类管理</h2><p class="muted">联系人数量不含回收站；仍在回收站的成员单独标注。</p><form method="post" action="/contacts/categories/create">{csrf}<label>新分类名称<input name="name" maxlength="80" required></label><button class="button" type="submit">创建分类</button></form>
 <div class="table-wrap"><table><thead><tr><th>分类</th><th>联系人</th><th>操作</th></tr></thead><tbody>{category_rows}</tbody></table></div>
 <h3>调整联系人分类</h3><p class="muted">下方联系人来自当前筛选结果的当前页（最多 200 人）。移除分类不会改变退订、投诉或无效状态。</p><form method="post" action="/contacts/categories/assign">{csrf}<label>联系人<select name="contact_id" required>{contact_options}</select></label><label>分类<select name="category_id" required>{category_options}</select></label><label>操作<select name="action"><option value="add">添加</option><option value="remove">移除</option></select></label><button class="button" type="submit">保存</button></form></section>
 <section class="panel" id="contact-merge"><h2>合并两个邮箱的联系人</h2><p>主联系人保留邮箱与已有资料，空字段从次联系人补齐，分类合并；较严格的退订、投诉或无效状态会保留。次联系人归档并保留原记录，无法直接恢复或自动拆分。</p>
 <form method="post" action="/contacts/merge" onsubmit="return confirm('确认将次联系人归档并合并到主联系人？此操作不能自动拆分。')">{csrf}<label>主联系人邮箱<input type="email" name="primary_email" required></label><label>次联系人邮箱<input type="email" name="secondary_email" required></label><button class="button" type="submit">确认合并</button></form></section>'''.format(
-        count=count, alert=alert, success=success, feedback_history=history or '<li>尚无导入记录</li>',
+        count=count, archived_count=archived_count, alert=alert, success=success, save_notice=save_notice,
+        feedback_history=history or '<li>尚无导入记录</li>',
         csrf=csrf(user), search=h(search), options=options,
         recycle_input='<input type="hidden" name="recycle" value="1">' if recycle else '',
         filtered_count=filtered_count, page_number=page_number, pages=pages,
@@ -1143,6 +1172,7 @@ AUDIT_LABELS = {
     "/campaigns/from-contacts": "创建联系人任务", "/campaigns": "创建联系人任务",
     "/contacts/add": "添加联系人", "/contacts/import": "导入联系人",
     "/contacts/feedback/import": "导入投诉或无效地址反馈", "/contacts/status": "标记联系人状态",
+    "/contacts/reactivate": "恢复手动禁发联系人为可发送",
     "/contacts/merge": "合并联系人", "/contacts/delete": "回收联系人",
     "/contacts/restore": "恢复联系人", "/contacts/categories/create": "创建分类",
     "/contacts/categories/rename": "重命名分类", "/contacts/categories/delete": "删除分类",
@@ -1616,7 +1646,8 @@ class Handler(BaseHTTPRequestHandler):
                                           status=query.get("status", [""])[0],
                                           category=query.get("category", [""])[0],
                                           recycle=query.get("recycle", [""])[0] == "1",
-                                          page_number=query.get("page", ["1"])[0]))
+                                          page_number=query.get("page", ["1"])[0],
+                                          saved_state=query.get("saved", [""])[0]))
         elif path == "/contacts/export.csv":
             with connect(DB_PATH) as db:
                 rows = db.execute("""SELECT c.*, (SELECT email FROM contacts p WHERE p.id=c.merged_into_contact_id) AS merged_to_email,
@@ -2013,8 +2044,17 @@ class Handler(BaseHTTPRequestHandler):
                                "&version={}".format(version) if version else ""))
                 return
             if path == "/contacts/add":
-                save_contact(DB_PATH, self.current_user, {key: form.getfirst(key, "") for key in ("email", "name", "categories")})
-                self._redirect("/contacts")
+                contact_id = save_contact(DB_PATH, self.current_user,
+                                          {key: form.getfirst(key, "") for key in ("email", "name", "categories")},
+                                          merge_existing=True)
+                with connect(DB_PATH) as db:
+                    saved = db.execute("SELECT email,deleted_at,merged_into_contact_id FROM contacts WHERE id=? AND owner_email=?",
+                                       (contact_id, self.current_user)).fetchone()
+                saved_state = "merged" if saved["merged_into_contact_id"] else "archived" if saved["deleted_at"] else "active"
+                query = {"q": saved["email"], "saved": saved_state}
+                if saved["deleted_at"]:
+                    query["recycle"] = "1"
+                self._redirect("/contacts?{}#contact-list".format(urlencode(query)))
                 return
             if path == "/contacts/import":
                 item = form["file"] if "file" in form else None
@@ -2039,6 +2079,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/contacts/status":
                 set_contact_status(DB_PATH, self.current_user, int(form.getfirst("id", "0")), form.getfirst("status", ""))
                 self._redirect("/contacts")
+                return
+            if path == "/contacts/reactivate":
+                contact_id = int(form.getfirst("id", "0"))
+                reactivate_manual_contact(DB_PATH, self.current_user, contact_id)
+                with connect(DB_PATH) as db:
+                    email = db.execute("SELECT email FROM contacts WHERE id=? AND owner_email=?",
+                                       (contact_id, self.current_user)).fetchone()["email"]
+                self._redirect("/contacts?{}#contact-list".format(urlencode({"q": email})))
                 return
             if path == "/contacts/merge":
                 merge_contacts(DB_PATH, self.current_user, form.getfirst("primary_email", ""),

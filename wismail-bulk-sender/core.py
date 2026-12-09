@@ -1675,6 +1675,28 @@ def set_contact_status(path, owner_email, contact_id, status, reason=""):
                       (SELECT id FROM batches WHERE owner_email=?)""", (row["email"], owner_email))
 
 
+def reactivate_manual_contact(path, owner_email, contact_id):
+    """Restore sending only after this account's manual block has been removed."""
+    with connect(path) as db:
+        row = db.execute("""SELECT email,status,status_reason,deleted_at,merged_into_contact_id
+                            FROM contacts WHERE id=? AND owner_email=?""", (contact_id, owner_email)).fetchone()
+        if not row or row["deleted_at"] or row["merged_into_contact_id"]:
+            raise ValueError("请先从回收站恢复联系人")
+        if row["status"] != "unsubscribed" or row["status_reason"] != "手动添加":
+            raise ValueError("只能恢复由本账号手动禁发的联系人")
+        if db.execute("""SELECT 1 FROM suppressions WHERE recipient_email=? AND owner_email IN (?, '*')""",
+                      (row["email"], owner_email)).fetchone():
+            raise ValueError("请先移除该邮箱的不再联系名单记录")
+        changed = db.execute("""UPDATE contacts SET status='subscribed',status_reason='',updated_at=?
+                                WHERE id=? AND owner_email=? AND deleted_at IS NULL
+                                  AND merged_into_contact_id IS NULL AND status='unsubscribed'
+                                  AND status_reason='手动添加' AND NOT EXISTS
+                                  (SELECT 1 FROM suppressions WHERE recipient_email=? AND owner_email IN (?, '*'))""",
+                             (iso(utcnow()), contact_id, owner_email, row["email"], owner_email)).rowcount
+        if not changed:
+            raise ValueError("联系人状态已变化，请刷新后重试")
+
+
 def set_contact_deleted(path, owner_email, contact_id, deleted):
     with connect(path) as db:
         row = db.execute("SELECT email,merged_into_contact_id FROM contacts WHERE id=? AND owner_email=?",

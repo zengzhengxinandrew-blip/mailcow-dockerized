@@ -117,6 +117,31 @@ class ContactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.remove_manual_suppression(self.path, owner, "buyer@example.com")
 
+    def test_reactivate_only_after_manual_suppression_removed(self):
+        owner = "a@example.com"
+        contact_id = core.save_contact(self.path, owner, {"email": "buyer@example.com"})
+        core.add_suppression(self.path, "buyer@example.com", owner_email=owner)
+        with self.assertRaisesRegex(ValueError, "不再联系名单"):
+            core.reactivate_manual_contact(self.path, owner, contact_id)
+        core.remove_manual_suppression(self.path, owner, "buyer@example.com")
+        core.set_contact_deleted(self.path, owner, contact_id, True)
+        with self.assertRaisesRegex(ValueError, "回收站"):
+            core.reactivate_manual_contact(self.path, owner, contact_id)
+        core.set_contact_deleted(self.path, owner, contact_id, False)
+        with self.assertRaises(ValueError):
+            core.reactivate_manual_contact(self.path, "other@example.com", contact_id)
+        core.reactivate_manual_contact(self.path, owner, contact_id)
+        with core.connect(self.path) as db:
+            row = db.execute("SELECT status,status_reason FROM contacts WHERE id=?", (contact_id,)).fetchone()
+        self.assertEqual(tuple(row), ("subscribed", ""))
+
+    def test_reactivate_rejects_recipient_unsubscribe(self):
+        owner = "a@example.com"
+        contact_id = core.save_contact(self.path, owner, {"email": "buyer@example.com"})
+        core.add_suppression(self.path, "buyer@example.com", "收件人退订", owner)
+        with self.assertRaisesRegex(ValueError, "手动禁发"):
+            core.reactivate_manual_contact(self.path, owner, contact_id)
+
     def test_provider_feedback_is_atomic_idempotent_and_owner_scoped(self):
         owner = "a@example.com"
         core.save_contact(self.path, owner, {"email": "buyer@example.com"})

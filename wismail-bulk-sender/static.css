@@ -200,6 +200,22 @@
 .workspace-page .launch{grid-template-columns:minmax(220px,.42fr) minmax(0,1fr)}
 @media(min-width:901px) and (max-width:1450px){.workspace-page .stats:not(.report-stats){grid-template-columns:repeat(5,minmax(0,1fr))}}
 @media(max-width:850px){.workspace-page .launch{grid-template-columns:1fr}}
+.contact-save-notice{padding:12px 15px;border-left:3px solid #14918f;border-radius:4px;background:#edf8f7;color:#215f67;line-height:1.6}
+.workspace-page .contact-table{table-layout:fixed;min-width:850px;margin-top:0}
+.workspace-page .contact-table th:nth-child(1){width:25%}
+.workspace-page .contact-table th:nth-child(2){width:18%}
+.workspace-page .contact-table th:nth-child(3){width:16%}
+.workspace-page .contact-table th:nth-child(4){width:11%}
+.workspace-page .contact-table th:nth-child(5){width:30%}
+.workspace-page .contact-table td{vertical-align:middle;overflow-wrap:anywhere}
+.workspace-page .contact-table td:nth-child(2),.workspace-page .contact-table td:nth-child(3){min-width:0;max-width:none}
+.workspace-page .contact-table td:nth-child(4),.workspace-page .contact-table td:nth-child(5){white-space:normal}
+.contact-status{display:inline-block;padding:5px 9px;border-radius:5px;background:#edf4f6;color:#315a69;white-space:nowrap}
+.contact-status-reason{display:block;margin-top:5px;color:#617488;line-height:1.4}
+.contact-row-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.workspace-page .contact-row-actions form{display:inline-flex;align-items:center;gap:6px;margin:0}
+.workspace-page .contact-row-actions select{width:88px;min-height:34px;margin:0;padding:4px 7px}
+.workspace-page .contact-row-actions button{min-height:34px;white-space:nowrap}
 .workspace-page .reference-gallery{padding:25px 28px;background:#f9fcfd}
 .reference-gallery-head{display:flex;align-items:end;justify-content:space-between;gap:22px;margin-bottom:18px}
 .reference-gallery-head .eyebrow{display:block;margin-bottom:5px;color:#177a79}

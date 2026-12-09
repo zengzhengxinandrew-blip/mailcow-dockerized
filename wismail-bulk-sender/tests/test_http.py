@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from http.server import HTTPServer
 
 import core
@@ -44,6 +44,97 @@ class HttpFlowTests(unittest.TestCase):
         output = (result.status, dict(result.getheaders()), result.read())
         conn.close()
         return output
+
+    def test_manual_save_of_archived_contact_shows_where_it_went(self):
+        owner = "__legacy_admin__"
+        contact_id = core.save_contact(server.DB_PATH, owner,
+                                       {"email": "archived@example.com", "name": "旧姓名",
+                                        "phone": "12345", "categories": "Test"})
+        core.set_contact_status(server.DB_PATH, owner, contact_id, "unsubscribed")
+        core.set_contact_deleted(server.DB_PATH, owner, contact_id, True)
+        body = urlencode({"csrf": server.CSRF_TOKEN, "email": "archived@example.com",
+                          "name": "新姓名", "categories": "Test"})
+        status, headers, _ = self.request("POST", "/contacts/add", body,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        destination = urlsplit(headers["Location"])
+        self.assertEqual((destination.path, destination.fragment), ("/contacts", "contact-list"))
+        self.assertEqual(parse_qs(destination.query),
+                         {"q": ["archived@example.com"], "saved": ["archived"], "recycle": ["1"]})
+        status, _, page = self.request("GET", destination.path + "?" + destination.query)
+        self.assertEqual(status, 200)
+        self.assertIn("联系人资料已保存，但这个邮箱此前在回收站".encode(), page)
+        self.assertIn("联系人列表 0 位，回收站 1 位".encode(), page)
+        self.assertIn("新姓名".encode(), page)
+        self.assertIn("已退订".encode(), page)
+        self.assertIn(b"<td>0 <small", page)
+        with core.connect(server.DB_PATH) as db:
+            saved = db.execute("SELECT deleted_at,status,phone FROM contacts WHERE id=?", (contact_id,)).fetchone()
+        self.assertIsNotNone(saved["deleted_at"])
+        self.assertEqual(saved["status"], "unsubscribed")
+        self.assertEqual(saved["phone"], "12345")
+
+    def test_manual_save_of_active_contact_opens_filtered_list(self):
+        body = urlencode({"csrf": server.CSRF_TOKEN, "email": "new@example.com",
+                          "name": "新联系人", "categories": "Test"})
+        status, headers, _ = self.request("POST", "/contacts/add", body,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        destination = urlsplit(headers["Location"])
+        self.assertEqual((destination.path, destination.fragment), ("/contacts", "contact-list"))
+        self.assertEqual(parse_qs(destination.query), {"q": ["new@example.com"], "saved": ["active"]})
+        status, _, page = self.request("GET", destination.path + "?" + destination.query)
+        self.assertEqual(status, 200)
+        self.assertIn("联系人已保存".encode(), page)
+        self.assertIn("新联系人".encode(), page)
+
+    def test_manual_save_of_merged_contact_does_not_suggest_restore(self):
+        owner = "__legacy_admin__"
+        core.save_contact(server.DB_PATH, owner, {"email": "primary@example.com"})
+        core.save_contact(server.DB_PATH, owner, {"email": "merged@example.com"})
+        core.merge_contacts(server.DB_PATH, owner, "primary@example.com", "merged@example.com")
+        body = urlencode({"csrf": server.CSRF_TOKEN, "email": "merged@example.com", "name": "次联系人"})
+        status, headers, _ = self.request("POST", "/contacts/add", body,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        destination = urlsplit(headers["Location"])
+        self.assertEqual(parse_qs(destination.query),
+                         {"q": ["merged@example.com"], "saved": ["merged"], "recycle": ["1"]})
+        status, _, page = self.request("GET", destination.path + "?" + destination.query)
+        self.assertEqual(status, 200)
+        self.assertIn("无法单独恢复".encode(), page)
+
+    def test_manual_blocked_contact_can_rejoin_list_then_reactivate(self):
+        owner = "__legacy_admin__"
+        contact_id = core.save_contact(server.DB_PATH, owner,
+                                       {"email": "buyer@example.com", "categories": "Test"})
+        core.add_suppression(server.DB_PATH, "buyer@example.com", owner_email=owner)
+        core.set_contact_deleted(server.DB_PATH, owner, contact_id, True)
+        core.remove_manual_suppression(server.DB_PATH, owner, "buyer@example.com")
+        body = urlencode({"csrf": server.CSRF_TOKEN, "email": "buyer@example.com", "name": "Buyer"})
+        status, headers, _ = self.request("POST", "/contacts/add", body,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        self.assertEqual(parse_qs(urlsplit(headers["Location"]).query)["recycle"], ["1"])
+        restore = urlencode({"csrf": server.CSRF_TOKEN, "id": contact_id})
+        status, _, _ = self.request("POST", "/contacts/restore", restore,
+                                    {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        status, _, page = self.request("GET", "/contacts?q=buyer%40example.com")
+        self.assertEqual(status, 200)
+        self.assertIn("联系人列表 1 位，回收站 0 位".encode(), page)
+        self.assertIn(b'action="/contacts/reactivate"', page)
+        self.assertIn(b'class="contact-row-actions"', page)
+        status, headers, _ = self.request("POST", "/contacts/reactivate", restore,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        self.assertEqual(parse_qs(urlsplit(headers["Location"]).query)["q"], ["buyer@example.com"])
+        with core.connect(server.DB_PATH) as db:
+            row = db.execute("SELECT deleted_at,status,status_reason FROM contacts WHERE id=?", (contact_id,)).fetchone()
+            audit = db.execute("SELECT action FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()["action"]
+        self.assertIsNone(row["deleted_at"])
+        self.assertEqual((row["status"], row["status_reason"]), ("subscribed", ""))
+        self.assertEqual(audit, "/contacts/reactivate")
 
     def test_reference_template_prefills_editor_and_only_saves_for_current_user(self):
         status, _, gallery = self.request("GET", "/templates")
