@@ -45,6 +45,33 @@ class HttpFlowTests(unittest.TestCase):
         conn.close()
         return output
 
+    def test_reference_template_prefills_editor_and_only_saves_for_current_user(self):
+        status, _, gallery = self.request("GET", "/templates")
+        self.assertEqual(status, 200)
+        self.assertIn("参考模板".encode(), gallery)
+        self.assertIn(b"/templates?reference=first-contact#template-editor", gallery)
+        reference = server.REFERENCE_BY_ID["first-contact"]
+        status, _, editor = self.request("GET", "/templates?reference=first-contact")
+        self.assertEqual(status, 200)
+        self.assertIn("基于参考模板编辑".encode(), editor)
+        self.assertIn(reference["subject"].encode(), editor)
+        self.assertIn(b'name="id" value=""', editor)
+        with core.connect(server.DB_PATH) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM templates").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM batches").fetchone()[0], 0)
+        body = urlencode({"csrf": server.CSRF_TOKEN, "name": "我修改的初次联系",
+                          "subject": "专属合作交流", "body_html": reference["body_html"],
+                          "text_mode": "auto"})
+        status, headers, _ = self.request("POST", "/templates/save", body,
+                                          {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual((status, headers["Location"]), (303, "/templates?id=1"))
+        saved = core.get_template(server.DB_PATH, "__legacy_admin__", 1)
+        self.assertEqual((saved["name"], saved["subject"], saved["version"]),
+                         ("我修改的初次联系", "专属合作交流", 1))
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            core.get_template(server.DB_PATH, "another@example.com", 1)
+        self.assertEqual(self.request("GET", "/templates?reference=unknown")[0], 404)
+
     def test_template_image_http_upload_public_read_and_delete(self):
         old_base = server.SETTINGS["OAUTH_BASE_URL"]
         server.SETTINGS["OAUTH_BASE_URL"] = "https://mail.example.test"

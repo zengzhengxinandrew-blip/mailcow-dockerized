@@ -37,6 +37,7 @@ import local_accounts
 import image_store
 import attachment_store
 import template_import
+from reference_templates import REFERENCE_BY_ID, REFERENCE_TEMPLATES
 from template_xlsx import build_template
 from domain_health import domain_health
 from ses_feedback import confirm_sns_subscription, ses_feedback, verify_sns
@@ -712,7 +713,12 @@ def automations_page(user, error="", state=""):
 
 
 def templates_page(user, error="", selected_id=0, selected_version=None, preview_contact_id=0,
-                   precheck=False, search="", page_number=1):
+                   precheck=False, search="", page_number=1, reference_id=""):
+    if reference_id and selected_id:
+        raise ValueError("请选择一个模板")
+    reference = REFERENCE_BY_ID.get(reference_id) if reference_id else None
+    if reference_id and reference is None:
+        raise ValueError("参考模板不存在")
     search = str(search or "").strip()[:100]
     list_params = [user, contains_pattern(search)]
     with connect(DB_PATH) as db:
@@ -733,6 +739,16 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
         tests = db.execute("SELECT status,created_at FROM template_test_logs WHERE template_id=? AND owner_email=? ORDER BY id DESC LIMIT 10", (selected_id, user)).fetchall() if selected_id else []
         contact = db.execute("SELECT * FROM contacts WHERE id=? AND owner_email=?", (preview_contact_id, user)).fetchone() if preview_contact_id else None
     selected = get_template(DB_PATH, user, selected_id, selected_version) if selected_id else None
+    draft = selected or reference
+    reference_cards = ''.join('''<li class="reference-card"><a href="/templates?reference={id}#template-editor"{current}>
+<span class="reference-card-category">{category}</span><strong>{name}</strong><span>{summary}</span>
+<small>示例主题：{subject}</small><span class="reference-card-action">使用此模板 <span aria-hidden="true">→</span></span></a></li>'''.format(
+        id=h(item["id"]), current=' aria-current="page"' if reference_id == item["id"] else '',
+        category=h(item["category"]), name=h(item["name"]), summary=h(item["summary"]),
+        subject=h(item["subject"])) for item in REFERENCE_TEMPLATES)
+    reference_notice = ('''<div class="reference-notice"><strong>已载入“{name}”参考模板</strong>
+<p>请替换【】中的示例信息：{replace}。<code>{{{{姓名}}}}</code> 从联系人资料自动填写；联系人没有姓名时，请删去这个变量。保存后才会加入“我的模板”，当前不会发送邮件。</p></div>'''.format(
+        name=h(reference["name"]), replace=h(reference["replace"])) if reference else '')
     list_html = ''.join('<li><a href="/templates?id={id}"{current}><strong>{name} · v{version}</strong></a></li>'.format(
         id=row["id"], name=h(row["name"]), version=h(row["latest_version"]),
         current=' aria-current="page"' if selected_id == row["id"] else '') for row in templates)
@@ -826,11 +842,13 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
     content = '''<section class="workspace-page-head"><div><h1>邮件模板管理</h1><p class="muted">创建模板、预览变量并管理历史版本。</p></div>
 <div class="workspace-page-actions"><a class="button secondary" href="/campaigns">创建模板群发</a></div></section>
-<nav class="template-nav" aria-label="模板页面分区"><a href="#template-reference">模板列表</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav><section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p>
+<nav class="template-nav" aria-label="模板页面分区"><a href="#reference-gallery">参考模板</a><a href="#template-reference">我的模板</a><a href="#template-editor">模板编辑</a><a href="#template-advanced">高级设置</a></nav>
+<section class="panel reference-gallery" id="reference-gallery"><div class="reference-gallery-head"><div><span class="eyebrow">写作起点</span><h2>参考模板</h2></div><p>选择一个场景，进入编辑器改成自己的邮件。示例内容不会自动发送。</p></div><ul class="reference-grid">{reference_cards}</ul></section>
+<section class="panel" id="template-reference"><h2>我的模板</h2>{alert}<p>模板按邮箱账号隔离；每次保存产生新版本，已创建的批次保留当时的邮件内容。</p>
 <form class="template-list-filter" method="get" action="/templates"><input name="q" value="{search}" placeholder="按模板名称搜索" aria-label="模板名称"><button class="button secondary" type="submit">搜索</button></form>
 <ul class="template-list">{list_html}</ul><div class="task-pagination"><p class="muted">符合条件 {template_count} 个 · 第 {page_number}/{pages} 页</p><nav aria-label="模板列表翻页">{previous_link}{next_link}</nav></div>
 <p><a href="/templates">新建模板</a> {campaign_link}</p></section>
-<section class="panel" id="template-editor"><h2>{heading}</h2><form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
+<section class="panel" id="template-editor"><h2>{heading}</h2>{reference_notice}<form method="post" action="/templates/save" id="template-form" data-editor-default="{editor_default}">{csrf}<input type="hidden" name="id" value="{id}"><label>模板名称</label><input name="name" maxlength="120" value="{name}" required><label>主题</label><input name="subject" maxlength="998" value="{subject}" required><label for="visual-editor">邮件正文</label>
 <div class="editor-switch" role="group" aria-label="HTML 编辑方式"><button type="button" data-editor-mode="visual">可视化编辑</button><button type="button" data-editor-mode="source">HTML 源码</button></div>
 <div id="visual-panel" hidden><div class="editor-toolbar" role="toolbar" aria-label="文字排版"><button type="button" data-editor-command="formatBlock" data-editor-value="p">正文</button><button type="button" data-editor-command="formatBlock" data-editor-value="h2">标题</button><button type="button" data-editor-command="bold"><strong>加粗</strong></button><button type="button" data-editor-command="italic"><em>斜体</em></button><button type="button" data-editor-command="insertUnorderedList">项目列表</button><button type="button" data-editor-command="insertOrderedList">编号列表</button><button type="button" data-editor-link>插入链接</button><button type="button" id="image-upload-button">上传并插入图片</button><button type="button" id="image-resize-button">调整图片宽度</button><input type="file" id="image-upload-input" accept="image/jpeg,image/png,image/gif" hidden>
 <span class="editor-divider" aria-hidden="true"></span><button type="button" data-editor-command="undo">撤销</button><button type="button" data-editor-command="redo">重做</button><button type="button" data-editor-command="removeFormat">清除格式</button><button type="button" data-editor-command="justifyLeft">左对齐</button><button type="button" data-editor-command="justifyCenter">居中</button><button type="button" data-editor-command="justifyRight">右对齐</button><button type="button" data-editor-command="formatBlock" data-editor-value="blockquote">引用</button><button type="button" data-editor-command="insertHorizontalRule">分隔线</button><button type="button" id="editor-table">插入表格</button><button type="button" id="editor-find">查找</button><button type="button" id="editor-preview">预览正文</button><label class="editor-control">字体<select id="editor-font"><option value="">默认</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="Microsoft YaHei">微软雅黑</option></select></label><label class="editor-control">字号<select id="editor-size"><option value="">默认</option><option value="2">小</option><option value="3">正常</option><option value="4">大</option><option value="5">特大</option></select></label><label class="editor-control">文字色<input type="color" id="editor-color" value="#19354e"></label><label class="editor-control">插入变量<select id="editor-variable"><option value="">选择变量</option><option value="{{{{邮箱}}}}">邮箱</option><option value="{{{{姓名}}}}">姓名</option><option value="{{{{性别}}}}">性别</option><option value="{{{{生日}}}}">生日</option><option value="{{{{手机}}}}">手机</option><option value="{{{{地区}}}}">地区</option><option value="{{{{变量1}}}}">变量1</option><option value="{{{{变量2}}}}">变量2</option><option value="{{{{变量3}}}}">变量3</option><option value="{{{{变量4}}}}">变量4</option><option value="{{{{变量5}}}}">变量5</option><option value="{{{{变量6}}}}">变量6</option><option value="{{{{变量7}}}}">变量7</option><option value="{{{{变量8}}}}">变量8</option><option value="{{{{变量9}}}}">变量9</option><option value="{{{{变量10}}}}">变量10</option></select></label><button type="button" id="editor-symbol">特殊符号</button></div><div id="visual-editor" class="visual-editor" contenteditable="true" role="textbox" aria-label="邮件 HTML 正文" aria-multiline="true" data-placeholder="在这里编写邮件正文…"></div><p id="editor-status" class="muted" role="status" aria-live="polite"></p></div>
@@ -840,16 +858,17 @@ def templates_page(user, error="", selected_id=0, selected_version=None, preview
 <p>可用变量：{{{{邮箱}}}}、{{{{姓名}}}}、{{{{性别}}}}、{{{{生日}}}}、{{{{手机}}}}、{{{{地区}}}}、{{{{变量1}}}} 至 {{{{变量10}}}}。缺值时停止创建批次。</p><button class="button" type="submit">保存为新版本</button><button class="button secondary" type="submit" name="return_to" value="list">保存并返回列表</button></form><p>历史版本：{versions}</p></section>
 {image_library}<section class="panel attachment-library"><h2>附件库</h2><p class="muted">模板历史版本引用的附件会保留；未使用的附件可删除。</p><ul>{attachment_library}</ul></section>{copy_form}{precheck}{preview}<section class="panel"><h2>预览与创建批次</h2><p>先保存模板，再选一个联系人预览或预检测变量。预检测只针对已保存的当前显示版本；未保存的编辑需先保存。创建批次后仍需在批次页面明确启动发送。</p><form method="get" action="/templates"><input type="hidden" name="id" value="{id}">{version_input}<select name="contact_id"><option value="">选择预览联系人</option>{contacts}</select><button type="submit" {disabled}>预览</button><button type="submit" name="check" value="1" class="button secondary" {disabled}>发送前预检测</button></form><form method="post" action="/campaigns/from-contacts">{csrf}<input type="hidden" name="template_id" value="{id}"><label>批次名称</label><input name="name" maxlength="120" required><label>联系人分类</label><select name="category"><option value="">全部可发送联系人</option>{categories}</select><button class="button" type="submit" {campaign_disabled}>创建待确认批次</button></form>{historic_notice}</section>
 <section class="panel"><h2>发送测试</h2><p>这是一次真实 SMTP 提交，只允许发到你自己的发件邮箱。请先核对模板内容和收件邮箱。</p><form method="post" action="/templates/test">{csrf}<input type="hidden" name="template_id" value="{id}">{version_input}<label>测试收件邮箱</label><input type="email" name="recipient" value="{test_recipient}" required><label>用于变量展开的联系人</label><select name="contact_id" required><option value="">请选择</option>{contacts}</select><label><input type="checkbox" name="confirm_test" value="1" required> 我确认发送这一封测试邮件</label><button type="submit" {disabled}>发送测试</button></form><p>最近测试记录：</p><ul>{test_logs}</ul></section><script src="editor.js" defer></script>'''.format(
-        alert=alert, list_html=list_html or '<li class="muted">没有符合条件的模板。可以清除搜索或新建模板。</li>',
+         alert=alert, reference_cards=reference_cards, reference_notice=reference_notice,
+         list_html=list_html or '<li class="muted">没有符合条件的模板。可以清除搜索或新建模板。</li>',
         search=h(search), template_count=template_count, page_number=page_number, pages=pages,
         previous_link=previous_link, next_link=next_link,
-        heading='编辑模板' if selected else '新建模板', csrf=csrf(user),
+         heading='编辑模板' if selected else ('基于参考模板编辑' if reference else '新建模板'), csrf=csrf(user),
         campaign_link=('· <a href="/campaigns?template_id={}">按条件创建任务</a>'.format(selected_id)
                        if current_version else ''),
-        id=selected_id or '', editor_default='source' if selected and selected["body_html"] else 'visual',
-        text_mode=selected["text_mode"] if selected else 'auto',
-        name=h(selected["name"] if selected else ''), subject=h(selected["subject"] if selected else ''),
-        text=h(selected["body_text"] if selected else ''), html=h(selected["body_html"] if selected else ''),
+         id=selected_id or '', editor_default='source' if selected and selected["body_html"] else 'visual',
+         text_mode=selected["text_mode"] if selected else 'auto',
+         name=h(draft["name"] if draft else ''), subject=h(draft["subject"] if draft else ''),
+         text=h(draft.get("body_text", "") if draft else ''), html=h(draft["body_html"] if draft else ''),
         versions=version_html, preview=preview, precheck=precheck_html, copy_form=copy_form,
         image_library=image_library, attachment_options=attachment_options,
         attachment_library=attachment_library or '<li class="muted">还没有上传附件。</li>',
@@ -1585,7 +1604,8 @@ class Handler(BaseHTTPRequestHandler):
                                       preview_contact_id=int(query.get("contact_id", ["0"])[0] or "0"),
                                       precheck=query.get("check", [""])[0] == "1",
                                       search=query.get("q", [""])[0],
-                                      page_number=query.get("page", ["1"])[0])
+                                       page_number=query.get("page", ["1"])[0],
+                                       reference_id=query.get("reference", [""])[0])
             except ValueError:
                 self._send(404, "模板不存在")
                 return
