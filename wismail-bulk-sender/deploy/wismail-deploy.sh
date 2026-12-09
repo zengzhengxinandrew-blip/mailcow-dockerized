@@ -8,6 +8,27 @@ BASE=/opt/mailcow-dockerized
 REMOTE=https://github.com/zengzhengxinandrew-blip/mailcow-dockerized.git
 BACKUP_ROOT=/var/backups/mailcow-private
 ADMIN_URL=https://mail.wiskind.top/admin/
+backup_dir=
+restore_private_env=0
+container_recreated=0
+
+rollback_private_env_on_error() {
+  local status=$?
+  trap - EXIT
+  if [[ "$status" -ne 0 && "$restore_private_env" -eq 1 ]]; then
+    if cp -a "$backup_dir/source/.env" "$BASE/wismail-bulk-sender/.env"; then
+      echo "已从部署备份恢复 Wismail 私有配置：$backup_dir" >&2
+      if [[ "$container_recreated" -eq 1 ]]; then
+        docker compose up -d --force-recreate wismail-bulk-sender ||
+          echo "Wismail 容器自动恢复失败，请使用部署备份人工核对" >&2
+      fi
+    else
+      echo "Wismail 私有配置自动恢复失败，请使用部署备份人工核对：$backup_dir" >&2
+    fi
+  fi
+  exit "$status"
+}
+trap rollback_private_env_on_error EXIT
 
 cd "$BASE"
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -127,9 +148,20 @@ for path in "${paths[@]}"; do
   git cat-file -e "FETCH_HEAD:$path"
 done
 git archive --format=tar FETCH_HEAD "${paths[@]}" | tar -xf -
+# The private env file is not tracked by Git. Update it only after the complete
+# source, database, and image backup above, and restore it if deployment fails.
+restore_private_env=1
+python3 wismail-bulk-sender/deploy/update_limits.py wismail-bulk-sender/.env
 docker compose config --quiet
 docker compose build wismail-bulk-sender
-docker compose up -d wismail-bulk-sender
+container_recreated=1
+docker compose up -d --force-recreate wismail-bulk-sender
+docker compose exec -T wismail-bulk-sender python -c '
+import os
+expected = {"WISMAIL_DAILY_LIMIT": "2000", "WISMAIL_HOURLY_LIMIT": "180",
+            "WISMAIL_MIN_INTERVAL_SECONDS": "20"}
+assert all(os.getenv(key) == value for key, value in expected.items()), "Wismail 发信限额未进入容器"
+' </dev/null
 docker compose up -d php-fpm-mailcow
 
 docker compose exec -T nginx-mailcow nginx -t </dev/null
@@ -163,4 +195,5 @@ install -m 755 wismail-bulk-sender/deploy/wismail-deploy.sh /usr/local/sbin/wism
 mv /usr/local/sbin/wismail-deploy.next /usr/local/sbin/wismail-deploy
 printf '%s\n' "$NEW_REV" > "$STATE.next"
 mv "$STATE.next" "$STATE"
+restore_private_env=0
 echo "Wismail 部署完成：$OLD_REV -> $NEW_REV"

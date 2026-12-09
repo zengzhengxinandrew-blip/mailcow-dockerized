@@ -15,7 +15,8 @@ on:
           - deploy
           - wismail-deploy
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: mailcow-tencent-server-2
@@ -33,6 +34,26 @@ jobs:
       DEPLOY_MODE: ${{ github.event_name == 'push' && 'deploy' || inputs.mode }}
 
     steps:
+      - name: Check out Wismail source
+        if: github.ref_name == 'feature/wismail-bulk-sender-v2'
+        uses: actions/checkout@v4
+
+      - name: Set up Python for Wismail tests
+        if: github.ref_name == 'feature/wismail-bulk-sender-v2'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test Wismail before deployment
+        if: github.ref_name == 'feature/wismail-bulk-sender-v2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n wismail-bulk-sender/deploy/wismail-deploy.sh
+          python -m pip install -r wismail-bulk-sender/requirements.txt
+          cd wismail-bulk-sender
+          python -m unittest discover -s tests
+
       - name: Connect to Tencent server
         shell: bash
         run: |
