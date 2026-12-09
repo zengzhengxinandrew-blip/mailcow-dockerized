@@ -17,7 +17,16 @@ class UpdateLimitsTests(unittest.TestCase):
                              b"WISMAIL_HOURLY_LIMIT=180\nWISMAIL_MIN_INTERVAL_SECONDS=20\n")
             self.assertFalse(update(path))
 
-    def test_rejects_missing_limits_without_changing_existing_secret(self):
+    def test_adds_missing_hourly_limit_and_preserves_secret(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_bytes(b"WISMAIL_SECRET=keep-this-private\nWISMAIL_DAILY_LIMIT=100\n"
+                             b"WISMAIL_MIN_INTERVAL_SECONDS=60\n")
+            self.assertTrue(update(path))
+            self.assertIn(b"WISMAIL_SECRET=keep-this-private\n", path.read_bytes())
+            self.assertIn(b"WISMAIL_HOURLY_LIMIT=180\n", path.read_bytes())
+
+    def test_rejects_missing_daily_or_interval_without_changing_existing_secret(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ".env"
             original = b"WISMAIL_SECRET=keep-this-private"

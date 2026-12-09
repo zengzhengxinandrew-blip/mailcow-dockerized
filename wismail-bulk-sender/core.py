@@ -2329,7 +2329,7 @@ def dispatch_one(path, settings):
                                           WHERE b.owner_email=? AND (m.submitted_at>=? OR
                                           (m.status='needs_review' AND m.last_attempt_at>=?))""",
                                        (owner, hour_start, hour_start)).fetchone()["n"]
-                if sent_hour >= int(settings.get("HOURLY_LIMIT", 180)):
+                if sent_hour >= int(settings.get("HOURLY_LIMIT", 20)):
                     blocked_owners.add(owner)
                     continue
                 if candidate["hourly_limit"] is not None:

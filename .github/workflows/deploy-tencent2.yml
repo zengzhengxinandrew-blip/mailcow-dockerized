@@ -50,11 +50,15 @@ jobs:
         run: |
           set -euo pipefail
           bash -n wismail-bulk-sender/deploy/wismail-deploy.sh
+          if [[ -f wismail-bulk-sender/deploy/recover-limits-20261209.sh ]]; then
+            bash -n wismail-bulk-sender/deploy/recover-limits-20261209.sh
+          fi
           python -m pip install -r wismail-bulk-sender/requirements.txt
           cd wismail-bulk-sender
           python -m unittest discover -s tests
 
       - name: Connect to Tencent server
+        if: ${{ !contains(github.event.head_commit.message, '[manual recovery]') }}
         shell: bash
         run: |
           set -euo pipefail

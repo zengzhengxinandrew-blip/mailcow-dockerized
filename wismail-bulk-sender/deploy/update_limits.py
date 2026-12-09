@@ -37,8 +37,14 @@ def update(path):
         seen.add(key)
         output.append(key + "=" + LIMITS[key] + (match.group(3) or ""))
     missing = LIMITS.keys() - seen
-    if missing:
-        raise ValueError("配置文件缺少发信限额字段：" + ", ".join(sorted(missing)))
+    required_missing = missing - {"WISMAIL_HOURLY_LIMIT"}
+    if required_missing:
+        raise ValueError("配置文件缺少发信限额字段：" + ", ".join(sorted(required_missing)))
+    if "WISMAIL_HOURLY_LIMIT" in missing:
+        newline = "\r\n" if b"\r\n" in source else "\n"
+        if output and not output[-1].endswith(("\n", "\r")):
+            output[-1] += newline
+        output.append("WISMAIL_HOURLY_LIMIT=" + LIMITS["WISMAIL_HOURLY_LIMIT"] + newline)
     updated = "".join(output).encode("utf-8")
     if updated == source:
         return False

@@ -16,14 +16,15 @@ rollback_private_env_on_error() {
   local status=$?
   trap - EXIT
   if [[ "$status" -ne 0 && "$restore_private_env" -eq 1 ]]; then
-    if cp -a "$backup_dir/source/.env" "$BASE/wismail-bulk-sender/.env"; then
-      echo "已从部署备份恢复 Wismail 私有配置：$backup_dir" >&2
+    if cp -a "$backup_dir/source/." "$BASE/wismail-bulk-sender/"; then
+      echo "已从部署备份恢复 Wismail 源码和私有配置：$backup_dir" >&2
       if [[ "$container_recreated" -eq 1 ]]; then
-        docker compose up -d --force-recreate wismail-bulk-sender ||
+        docker compose build wismail-bulk-sender &&
+          docker compose up -d --force-recreate wismail-bulk-sender ||
           echo "Wismail 容器自动恢复失败，请使用部署备份人工核对" >&2
       fi
     else
-      echo "Wismail 私有配置自动恢复失败，请使用部署备份人工核对：$backup_dir" >&2
+      echo "Wismail 源码和私有配置自动恢复失败，请使用部署备份人工核对：$backup_dir" >&2
     fi
   fi
   exit "$status"
@@ -147,10 +148,10 @@ paths=(
 for path in "${paths[@]}"; do
   git cat-file -e "FETCH_HEAD:$path"
 done
+restore_private_env=1
 git archive --format=tar FETCH_HEAD "${paths[@]}" | tar -xf -
 # The private env file is not tracked by Git. Update it only after the complete
 # source, database, and image backup above, and restore it if deployment fails.
-restore_private_env=1
 python3 wismail-bulk-sender/deploy/update_limits.py wismail-bulk-sender/.env
 docker compose config --quiet
 docker compose build wismail-bulk-sender
