@@ -1916,8 +1916,8 @@ def remove_sender_alias(path, owner_email, alias_email):
 def schedule_batch(path, batch_id, start_local, interval_seconds, offset_hours=8,
                    track_open=False, track_click=False, reply_to="", sender_email="", hourly_limit=None,
                    sender_emails=None):
-    if not 60 <= interval_seconds <= 86400:
-        raise ValueError("发送间隔需为 60 秒至 24 小时")
+    if not 20 <= interval_seconds <= 86400:
+        raise ValueError("发送间隔需为 20 秒至 24 小时")
     if hourly_limit not in (None, ""):
         try:
             hourly_limit = int(hourly_limit)
@@ -2314,14 +2314,14 @@ def dispatch_one(path, settings):
                     continue
                 last = db.execute("""SELECT MAX(m.last_attempt_at) AS value FROM messages m
                                      JOIN batches b ON b.id=m.batch_id WHERE b.owner_email=?""", (owner,)).fetchone()["value"]
-                if last and parse_iso(last) + dt.timedelta(seconds=int(settings.get("MIN_INTERVAL_SECONDS", 60))) > now:
+                if last and parse_iso(last) + dt.timedelta(seconds=int(settings.get("MIN_INTERVAL_SECONDS", 20))) > now:
                     blocked_owners.add(owner)
                     continue
                 sent_today = db.execute("""SELECT COUNT(*) AS n FROM messages m JOIN batches b ON b.id=m.batch_id
                                            WHERE b.owner_email=? AND (m.submitted_at>=? OR
                                            (m.status='needs_review' AND m.last_attempt_at>=?))""",
                                         (owner, iso(day_start), iso(day_start))).fetchone()["n"]
-                if sent_today >= int(settings.get("DAILY_LIMIT", 100)):
+                if sent_today >= int(settings.get("DAILY_LIMIT", 2000)):
                     blocked_owners.add(owner)
                     continue
                 hour_start = iso(now - dt.timedelta(hours=1))
@@ -2329,7 +2329,7 @@ def dispatch_one(path, settings):
                                           WHERE b.owner_email=? AND (m.submitted_at>=? OR
                                           (m.status='needs_review' AND m.last_attempt_at>=?))""",
                                        (owner, hour_start, hour_start)).fetchone()["n"]
-                if sent_hour >= int(settings.get("HOURLY_LIMIT", 20)):
+                if sent_hour >= int(settings.get("HOURLY_LIMIT", 180)):
                     blocked_owners.add(owner)
                     continue
                 if candidate["hourly_limit"] is not None:

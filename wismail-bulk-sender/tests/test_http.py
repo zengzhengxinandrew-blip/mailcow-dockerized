@@ -522,7 +522,7 @@ class HttpFlowTests(unittest.TestCase):
         batch = core.create_draft(server.DB_PATH, "限速任务", [(1, "buyer@example.com", "主题", "正文")])
         account = {"SMTP_HOST": "smtp.example.test", "SMTP_USER": "sender@example.test",
                    "SMTP_PASSWORD": "test-secret", "SMTP_FROM": "sender@example.test"}
-        form = {"csrf": server.CSRF_TOKEN, "immediate": "1", "interval": "120", "hourly_limit": "21"}
+        form = {"csrf": server.CSRF_TOKEN, "immediate": "1", "interval": "120", "hourly_limit": "181"}
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         with mock.patch.object(server, "mailbox_settings", return_value=account):
             status, _, error = self.request("POST", "/batches/{}/start".format(batch), urlencode(form), headers)

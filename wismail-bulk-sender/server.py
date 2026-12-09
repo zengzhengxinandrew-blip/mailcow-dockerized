@@ -59,9 +59,9 @@ SETTINGS = {
     "IMAP_PORT": os.getenv("WISMAIL_IMAP_PORT", "993"),
     "IMAP_USER": os.getenv("WISMAIL_IMAP_USER", ""),
     "IMAP_PASSWORD": os.getenv("WISMAIL_IMAP_PASSWORD", ""),
-    "DAILY_LIMIT": os.getenv("WISMAIL_DAILY_LIMIT", "100"),
-    "HOURLY_LIMIT": os.getenv("WISMAIL_HOURLY_LIMIT", "20"),
-    "MIN_INTERVAL_SECONDS": os.getenv("WISMAIL_MIN_INTERVAL_SECONDS", "60"),
+    "DAILY_LIMIT": os.getenv("WISMAIL_DAILY_LIMIT", "2000"),
+    "HOURLY_LIMIT": os.getenv("WISMAIL_HOURLY_LIMIT", "180"),
+    "MIN_INTERVAL_SECONDS": os.getenv("WISMAIL_MIN_INTERVAL_SECONDS", "20"),
     "UTC_OFFSET_HOURS": os.getenv("WISMAIL_UTC_OFFSET_HOURS", "8"),
     "CREDENTIAL_KEY": os.getenv("WISMAIL_CREDENTIAL_KEY", ""),
     "TEAM_ADMIN_EMAIL": os.getenv("WISMAIL_TEAM_ADMIN_EMAIL", "").strip().lower(),
@@ -2228,8 +2228,10 @@ def main():
             raise SystemExit("WISMAIL_CREDENTIAL_KEY 格式无效；请使用 Fernet.generate_key() 生成")
     elif not ADMIN_PASSWORD or len(ADMIN_PASSWORD) < 12:
         raise SystemExit("请设置至少 12 位的 WISMAIL_ADMIN_PASSWORD")
-    if int(SETTINGS["DAILY_LIMIT"]) < 1 or int(SETTINGS["HOURLY_LIMIT"]) < 1 or int(SETTINGS["MIN_INTERVAL_SECONDS"]) < 1:
-        raise SystemExit("发信上限和发送间隔必须为正数")
+    if int(SETTINGS["DAILY_LIMIT"]) < 1 or int(SETTINGS["HOURLY_LIMIT"]) < 1:
+        raise SystemExit("发信上限必须为正数")
+    if not 20 <= int(SETTINGS["MIN_INTERVAL_SECONDS"]) <= 86400:
+        raise SystemExit("最短发送间隔需为 20 秒至 24 小时")
     if SETTINGS["TEAM_ADMIN_EMAIL"] and not oauth_login.configured(SETTINGS):
         raise SystemExit("子账户功能需要 mailcow OAuth2 登录")
     if SETTINGS["TEAM_ADMIN_EMAIL"] and not re.fullmatch(

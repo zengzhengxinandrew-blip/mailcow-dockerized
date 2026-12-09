@@ -97,6 +97,18 @@ class CampaignTests(unittest.TestCase):
         with core.connect(self.db_path) as db:
             self.assertEqual(db.execute("SELECT state FROM batches WHERE id=?", (batch_id,)).fetchone()["state"], "completed")
 
+    def test_schedule_accepts_twenty_seconds_and_rejects_shorter_interval(self):
+        batch_id = core.create_draft(self.db_path, "快速发送", [
+            (1, "one@example.test", "主题", "正文"),
+            (2, "two@example.test", "主题", "正文"),
+        ])
+        with self.assertRaisesRegex(ValueError, "20 秒"):
+            core.schedule_batch(self.db_path, batch_id, "now", 19)
+        core.schedule_batch(self.db_path, batch_id, "now", 20)
+        with core.connect(self.db_path) as db:
+            rows = db.execute("SELECT scheduled_at FROM messages WHERE batch_id=? ORDER BY row_number", (batch_id,)).fetchall()
+        self.assertEqual((core.parse_iso(rows[1][0]) - core.parse_iso(rows[0][0])).total_seconds(), 20)
+
     def test_batch_hourly_limit_allows_other_batches_and_resets_after_hour(self):
         first = core.create_draft(self.db_path, "慢速批次", [
             (1, "one@example.test", "主题", "正文"),

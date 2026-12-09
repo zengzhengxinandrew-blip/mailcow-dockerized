@@ -24,7 +24,6 @@ def update(path):
     if b"\x00" in source:
         raise ValueError("配置文件包含无效字符")
     lines = source.decode("utf-8").splitlines(keepends=True)
-    newline = "\r\n" if b"\r\n" in source else "\n"
     seen = set()
     output = []
     for line in lines:
@@ -37,11 +36,9 @@ def update(path):
             raise ValueError("配置文件中有重复的发信限额字段：" + key)
         seen.add(key)
         output.append(key + "=" + LIMITS[key] + (match.group(3) or ""))
-    if output and not output[-1].endswith(("\n", "\r")):
-        output[-1] += newline
-    for key, value in LIMITS.items():
-        if key not in seen:
-            output.append(key + "=" + value + newline)
+    missing = LIMITS.keys() - seen
+    if missing:
+        raise ValueError("配置文件缺少发信限额字段：" + ", ".join(sorted(missing)))
     updated = "".join(output).encode("utf-8")
     if updated == source:
         return False

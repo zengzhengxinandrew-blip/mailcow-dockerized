@@ -1,4 +1,3 @@
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,13 +17,14 @@ class UpdateLimitsTests(unittest.TestCase):
                              b"WISMAIL_HOURLY_LIMIT=180\nWISMAIL_MIN_INTERVAL_SECONDS=20\n")
             self.assertFalse(update(path))
 
-    def test_adds_missing_limits_without_changing_existing_secret(self):
+    def test_rejects_missing_limits_without_changing_existing_secret(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ".env"
-            path.write_bytes(b"WISMAIL_SECRET=keep-this-private")
-            self.assertTrue(update(path))
-            self.assertIn(b"WISMAIL_SECRET=keep-this-private\n", path.read_bytes())
-            self.assertIn(b"WISMAIL_DAILY_LIMIT=2000\n", path.read_bytes())
+            original = b"WISMAIL_SECRET=keep-this-private"
+            path.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                update(path)
+            self.assertEqual(path.read_bytes(), original)
 
     def test_rejects_duplicate_limit_without_modifying_file(self):
         with tempfile.TemporaryDirectory() as directory:
