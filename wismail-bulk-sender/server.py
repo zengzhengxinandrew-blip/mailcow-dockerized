@@ -230,6 +230,11 @@ def batch_flow_html(batch, rows):
 <div><strong>{title}</strong><p>{detail}</p></div></li>'''.format(
         kind="current" if index == current else "", number=index + 1, title=title, detail=h(detail))
         for index, (title, detail) in enumerate(steps))
+    if state == "completed":
+        return '''<section class="panel batch-complete" aria-label="发送完成"><div class="batch-complete-head"><div><div class="eyebrow">发送结果</div><h2>已经发送完成</h2><p>本批次 {total} 封已处理：SMTP 已接受 {submitted} 封，失败或需人工核对 {failed} 封。</p></div><strong>{processed}/{total} · {percent}%</strong></div>
+<details><summary>查看详细发送流程</summary><ol class="flow-steps">{items}</ol><p class="muted">退信和回复取决于 IMAP 检测；打开和点击仅在启用跟踪时显示观测值。</p></details></section>'''.format(
+            total=total, submitted=counts["submitted"], failed=counts["failed"] + counts["needs_review"],
+            processed=processed, percent=percent, items=items)
     return '''<section class="panel batch-flow" aria-label="发送流程"><div class="flow-heading"><div><h2>发送流程</h2><p class="muted">批次状态：{state}。已处理包含提交、失败、需核对、不再联系和取消；提交仅表示发信服务器接受。</p></div>
 <strong>{processed}/{total} · {percent}%</strong></div><progress value="{processed}" max="{maximum}">{percent}%</progress>
 <ol class="flow-steps">{items}</ol><p class="muted">退信和回复取决于 IMAP 检测；打开和点击仅在启用跟踪时显示观测值。发送时间可能因邮箱和批次限速而晚于计划。</p></section>'''.format(
@@ -1029,10 +1034,6 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
                          ("opened", "观测打开"), ("clicked", "观测点击"),
                          ("failed", "失败或待核对"), ("suppressed", "不再联系"),
                          ("bounced", "检测到退信"), ("replied", "检测到回复")))
-    completion = ''
-    if batch["state"] == "completed":
-        completion = '''<section class="success-banner" role="status"><strong>已经发送完成</strong><span>本批次共处理 {total} 封：SMTP 已接受 {submitted} 封，失败或需人工核对 {failed} 封。</span></section>'''.format(
-            total=stats["total"], submitted=stats["submitted"], failed=stats["failed"])
     row_html = []
     for row in rows:
         status = STATUS.get(row["status"], row["status"])
@@ -1088,7 +1089,7 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
             title='A/B 对比' if batch["ab_mode"] else '轮用模板结果', intro=intro,
             guidance=guidance, rows=template_rows)
     content = '''<nav class="back"><a href="/">← 返回批次列表</a></nav><section class="batch-head"><div><div class="eyebrow">批次 #{id} · {source} · {state}</div><h1>{name}</h1><p class="muted">创建于 {created} · 发件账号 {sender}{tracking_state}</p></div><a class="text-link" href="/batches/{id}/export.csv">导出明细 CSV ↗</a></section>
-{alert}{completion}<section class="stats">{stats}</section>{flow}{controls}{copy_controls}{template_summary}<section class="list-section"><div class="section-heading"><h2>逐封结果</h2><span class="muted">已提交表示发信服务器已接受，不代表进入收件箱。</span></div>
+{alert}<section class="stats">{stats}</section>{flow}{controls}{copy_controls}{template_summary}<section class="list-section"><div class="section-heading"><h2>逐封结果</h2><span class="muted">已提交表示发信服务器已接受，不代表进入收件箱。</span></div>
 <div class="table-wrap"><table><thead><tr><th>行</th><th>邮件</th><th>状态</th><th>计划时间</th><th>提交时间</th><th>原因</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 <section class="list-section"><div class="section-heading"><h2>发送日志</h2><a class="text-link" href="/batches/{id}/events.csv">导出全部日志 CSV ↗</a></div><p class="muted">显示最近 30 条；部署此功能后产生的新事件才会记录。SMTP 返回码及建议仅供排查，具体原因以服务器返回信息为准。</p>
 <div class="table-wrap"><table><thead><tr><th>时间</th><th>行</th><th>事件</th><th>SMTP 码</th><th>详情</th><th>建议</th></tr></thead><tbody>{events}</tbody></table></div></section>'''.format(
@@ -1096,7 +1097,7 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
         source="模板群发" if batch["source_kind"] == "template" else "表格批量发送",
         created=local_time(batch["created_at"]), sender=h(account["SMTP_FROM"] if account else "未配置"),
         tracking_state=h(tracking_state + reply_state + hourly_state),
-        alert=alert, completion=completion, stats=stat_html, flow=batch_flow_html(batch, rows),
+        alert=alert, stats=stat_html, flow=batch_flow_html(batch, rows),
         controls=controls, copy_controls=copy_controls,
         template_summary=template_summary, rows="".join(row_html),
         events=event_rows or '<tr><td colspan="6">暂无新日志，既有邮件仍可查看逐封状态。</td></tr>')
