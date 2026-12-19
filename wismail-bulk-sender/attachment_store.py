@@ -4,7 +4,7 @@ import mimetypes
 import os
 import secrets
 
-from core import connect, iso, utcnow
+from core import begin_immediate, connect, iso, utcnow
 
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
@@ -29,7 +29,7 @@ def upload(db_path, owner, filename, content):
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     item_id = secrets.token_hex(16)
     with connect(db_path) as db:
-        db.execute("BEGIN IMMEDIATE")
+        begin_immediate(db)
         usage = db.execute("SELECT count(*) AS files,COALESCE(sum(size_bytes),0) AS bytes "
                            "FROM template_attachments WHERE owner_email=?", (owner,)).fetchone()
         if usage["files"] >= MAX_ACCOUNT_FILES or usage["bytes"] + len(content) > MAX_ACCOUNT_BYTES:
@@ -86,7 +86,7 @@ def version_attachments(db_path, owner, template_id, version):
 
 def delete(db_path, owner, item_id):
     with connect(db_path) as db:
-        db.execute("BEGIN IMMEDIATE")
+        begin_immediate(db)
         row = db.execute("SELECT 1 FROM template_attachments WHERE id=? AND owner_email=?", (item_id, owner)).fetchone()
         if not row:
             raise ValueError("附件不存在或无权删除")

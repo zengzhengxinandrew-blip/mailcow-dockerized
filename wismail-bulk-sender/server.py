@@ -17,8 +17,15 @@ import os
 import re
 import secrets
 import sqlite3
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlencode, urlparse
+
+try:
+    from http.server import ThreadingHTTPServer
+except ImportError:  # Python 3.6 compatibility for local development
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
 
 from cryptography.fernet import Fernet
 

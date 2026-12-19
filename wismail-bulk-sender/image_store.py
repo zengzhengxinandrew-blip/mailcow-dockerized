@@ -7,7 +7,7 @@ import secrets
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlparse
 
-from core import connect, iso, utcnow
+from core import begin_immediate, connect, iso, utcnow
 
 
 IMAGE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -80,7 +80,7 @@ def upload(db_path, owner, filename, data, settings):
     written = False
     try:
         with connect(db_path) as db:
-            db.execute("BEGIN IMMEDIATE")
+            begin_immediate(db)
             row = db.execute("SELECT count(*) AS count,COALESCE(sum(size_bytes),0) AS bytes FROM template_images WHERE owner_email=?",
                              (owner,)).fetchone()
             if row["count"] >= max_count:
@@ -159,7 +159,7 @@ def delete(db_path, owner, image_id):
     staged_path = None
     try:
         with connect(db_path) as db:
-            db.execute("BEGIN IMMEDIATE")
+            begin_immediate(db)
             row = db.execute("SELECT mime FROM template_images WHERE id=? AND owner_email=?", (image_id, owner)).fetchone()
             if not row:
                 raise ValueError("图片不存在或无权删除")

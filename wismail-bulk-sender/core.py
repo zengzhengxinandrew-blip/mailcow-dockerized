@@ -75,10 +75,36 @@ def connect(path):
     return conn
 
 
+def begin_immediate(db):
+    """Start an explicit write transaction across supported SQLite builds."""
+    isolation_level = db.isolation_level
+    if isolation_level is None:
+        db.execute("BEGIN IMMEDIATE")
+        return
+    # Older Windows Python/SQLite combinations implicitly wrap an explicit
+    # BEGIN when an isolation level is set.  Disable that wrapper only while
+    # starting the transaction, then restore the caller's normal mode.
+    db.isolation_level = None
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    finally:
+        db.isolation_level = isolation_level
+
+
 def init_db(path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with connect(path) as db:
-        db.execute("PRAGMA journal_mode=WAL")
+        # journal_mode is a connection-level change.  Some Windows SQLite
+        # builds reject it while the custom connection factory is using the
+        # default implicit transaction mode.  Temporarily use autocommit for
+        # this one pragma, then restore the normal transaction behaviour used
+        # by the rest of the application.
+        isolation_level = db.isolation_level
+        try:
+            db.isolation_level = None
+            db.execute("PRAGMA journal_mode=WAL")
+        finally:
+            db.isolation_level = isolation_level
         db.executescript("""
         CREATE TABLE IF NOT EXISTS batches (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -809,7 +835,7 @@ def save_template(path, owner_email, name, subject, body_text, body_html="", tem
         raise ValueError("请填写邮件正文，且不要超过长度限制")
     now = iso(utcnow())
     with connect(path) as db:
-        db.execute("BEGIN IMMEDIATE")
+        begin_immediate(db)
         from image_store import validate_owned_images
         validate_owned_images(db, owner_email, body_html)
         from attachment_store import validate_attachments
