@@ -149,6 +149,7 @@ echo "Wismail 备份完成：$backup_dir"
 # The feature branch updates only the explicitly reviewed Wismail integration
 # files below; the two ACL PHP files are included because this branch owns
 # their compatibility repair and reloads PHP-FPM after replacing them.
+# The mailbox ACL template is deployed with the same reviewed file set.
 paths=(
   wismail-bulk-sender
   docker-compose.override.yml
