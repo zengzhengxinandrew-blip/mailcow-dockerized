@@ -2033,8 +2033,17 @@ function init_db_schema()
     $pdo->query("UPDATE `mailbox` SET `attributes` =  JSON_SET(`attributes`, '$.tls_enforce_out', \"1\") WHERE JSON_VALUE(`attributes`, '$.tls_enforce_out') IS NULL;");
     $pdo->query("UPDATE `mailbox` SET `attributes` =  JSON_SET(`attributes`, '$.tls_enforce_in', \"1\") WHERE JSON_VALUE(`attributes`, '$.tls_enforce_in') IS NULL;");
     // Fix ACL
-    $pdo->query("INSERT INTO `user_acl` (`username`) SELECT `username` FROM `mailbox` WHERE `kind` = '' AND NOT EXISTS (SELECT `username` FROM `user_acl`);");
-    $pdo->query("INSERT INTO `da_acl` (`username`) SELECT DISTINCT `username` FROM `domain_admins` WHERE `username` != 'admin' AND NOT EXISTS (SELECT `username` FROM `da_acl`);");
+    // Repair ACL rows individually.  The previous uncorrelated NOT EXISTS
+    // only repaired an entirely empty table and left newly created or
+    // migrated mailboxes with no ACL row at all.
+    $pdo->query("INSERT INTO `user_acl` (`username`)
+      SELECT `m`.`username` FROM `mailbox` AS `m`
+      WHERE `m`.`kind` = ''
+        AND NOT EXISTS (SELECT 1 FROM `user_acl` AS `ua` WHERE `ua`.`username` = `m`.`username`);");
+    $pdo->query("INSERT INTO `da_acl` (`username`)
+      SELECT DISTINCT `da`.`username` FROM `domain_admins` AS `da`
+      WHERE `da`.`username` != 'admin'
+        AND NOT EXISTS (SELECT 1 FROM `da_acl` AS `aa` WHERE `aa`.`username` = `da`.`username`);");
     // Fix domain_admins
     $pdo->query("DELETE FROM `domain_admins` WHERE `domain` = 'ALL';");
 

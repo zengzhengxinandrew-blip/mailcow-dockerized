@@ -136,6 +136,18 @@ function acl($_action, $_scope = null, $_data = null, $_extra = null) {
           $stmt = $pdo->prepare("SELECT * FROM `user_acl` WHERE `username` = :username");
           $stmt->execute(array(':username' => $_data));
           $data = $stmt->fetch(PDO::FETCH_ASSOC);
+          // Older installations can contain a mailbox without its matching
+          // user_acl row.  Keep the ACL editor usable and let the database
+          // defaults initialise the missing permissions instead of rendering
+          // an empty selector.
+          if ($data === false) {
+            $stmt = $pdo->prepare("INSERT INTO `user_acl` (`username`) VALUES (:username)
+              ON DUPLICATE KEY UPDATE `username` = `username`");
+            $stmt->execute(array(':username' => $_data));
+            $stmt = $pdo->prepare("SELECT * FROM `user_acl` WHERE `username` = :username");
+            $stmt->execute(array(':username' => $_data));
+            $data = $stmt->fetch(PDO::FETCH_ASSOC);
+          }
           if ($_SESSION['mailcow_cc_role'] == 'domainadmin') {
             // Domain admins cannot see, add or remove user ACLs they don't have access to by themselves
             // Editing a user will use acl("get", "user") to determine granted ACLs and therefore block unallowed access escalation via form editing
