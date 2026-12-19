@@ -540,9 +540,10 @@
                       <p class="text-muted">ACL</p>
                     </div>
                     <div class="col-sm-10">
+                      {% set user_acl_options = ['spam_alias', 'tls_policy', 'spam_score', 'spam_policy', 'delimiter_action', 'syncjobs', 'eas_reset', 'sogo_profile_reset', 'pushover', 'quarantine', 'quarantine_attachments', 'quarantine_notification', 'quarantine_category', 'app_passwds', 'pw_reset'] %}
                       <select id="user_acl" name="user_acl" size="10" multiple>
-                        {% for acl, val in user_acls %}
-                          <option value="{{ acl }}"{% if val == 1 %} selected{% endif %}>{{ lang.acl[acl] }}</option>
+                        {% for acl in user_acl_options %}
+                          <option value="{{ acl }}"{% if user_acls[acl]|default(0) == 1 %} selected{% endif %}>{{ lang.acl[acl] }}</option>
                         {% endfor %}
                       </select>
                       <button class="btn btn-xs-lg d-block d-sm-inline btn-secondary" data-action="edit_selected" data-id="useracl" data-item="{{ mailbox }}" data-api-url='edit/user-acl' data-api-attr='{}' href="#">{{ lang.edit.save }}</button>
