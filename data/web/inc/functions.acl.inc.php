@@ -130,8 +130,21 @@ function acl($_action, $_scope = null, $_data = null, $_extra = null) {
     case 'get':
       switch ($_scope) {
         case 'user':
-          if (!hasMailboxObjectAccess($_SESSION['mailcow_cc_username'], $_SESSION['mailcow_cc_role'], $_data)) {
+          // Administrators are allowed to inspect every mailbox.  Do not
+          // depend on the admin login name or a domain lookup here; legacy
+          // installations may use a non-email admin username.
+          if ($_SESSION['mailcow_cc_role'] != 'admin' &&
+              !hasMailboxObjectAccess($_SESSION['mailcow_cc_username'], $_SESSION['mailcow_cc_role'], $_data)) {
             return false;
+          }
+          // Keep the editor usable on databases that were created with an
+          // incomplete/legacy user_acl row.  The table schema is the source
+          // of truth for the available permissions; missing values are
+          // treated as disabled rather than making the whole selector empty.
+          $acl_columns = array();
+          $columns_stmt = $pdo->query("SHOW COLUMNS FROM `user_acl` WHERE `Field` != 'username'");
+          foreach ($columns_stmt->fetchAll(PDO::FETCH_ASSOC) as $column) {
+            $acl_columns[] = $column['Field'];
           }
           $stmt = $pdo->prepare("SELECT * FROM `user_acl` WHERE `username` = :username");
           $stmt->execute(array(':username' => $_data));
@@ -148,6 +161,14 @@ function acl($_action, $_scope = null, $_data = null, $_extra = null) {
             $stmt->execute(array(':username' => $_data));
             $data = $stmt->fetch(PDO::FETCH_ASSOC);
           }
+          if (is_array($data)) {
+            unset($data['username']);
+            foreach ($acl_columns as $acl_column) {
+              if (!array_key_exists($acl_column, $data) || $data[$acl_column] === null) {
+                $data[$acl_column] = 0;
+              }
+            }
+          }
           if ($_SESSION['mailcow_cc_role'] == 'domainadmin') {
             // Domain admins cannot see, add or remove user ACLs they don't have access to by themselves
             // Editing a user will use acl("get", "user") to determine granted ACLs and therefore block unallowed access escalation via form editing
@@ -159,7 +180,6 @@ function acl($_action, $_scope = null, $_data = null, $_extra = null) {
             }
           }
           if (!empty($data)) {
-            unset($data['username']);
             return $data;
           }
           else {
