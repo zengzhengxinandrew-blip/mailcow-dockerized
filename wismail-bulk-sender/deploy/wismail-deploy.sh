@@ -24,11 +24,22 @@ rollback_private_env_on_error() {
       if [[ -f "$backup_dir/mailbox.twig" ]]; then
         cp -a "$backup_dir/mailbox.twig" "$BASE/data/web/templates/edit/mailbox.twig"
       fi
+      if [[ -d "$backup_dir/managed" ]]; then
+        cp -a "$backup_dir/managed/." "$BASE/"
+      fi
       if [[ "$container_recreated" -eq 1 ]]; then
         docker compose build wismail-bulk-sender &&
           docker compose up -d --force-recreate wismail-bulk-sender ||
           echo "Wismail 容器自动恢复失败，请使用部署备份人工核对" >&2
       fi
+      if docker compose config --quiet && docker compose exec -T nginx-mailcow nginx -t </dev/null; then
+        docker compose exec -T nginx-mailcow nginx -s reload </dev/null ||
+          echo "Nginx 回滚配置已恢复，但热加载失败，请人工重载" >&2
+      else
+        echo "Nginx/Compose 回滚配置检查失败，请使用部署备份人工核对" >&2
+      fi
+      docker compose restart php-fpm-mailcow ||
+        echo "PHP-FPM 回滚重启失败，请人工重启" >&2
     else
       echo "Wismail 源码和私有配置自动恢复失败，请使用部署备份人工核对：$backup_dir" >&2
     fi
@@ -105,6 +116,10 @@ cp -a wismail-bulk-sender "$backup_dir/source"
 install -d -m 700 "$backup_dir/php"
 cp -a data/web/inc/functions.acl.inc.php data/web/inc/init_db.inc.php "$backup_dir/php/"
 cp -a data/web/templates/edit/mailbox.twig "$backup_dir/mailbox.twig"
+install -d -m 700 "$backup_dir/managed/data/conf/nginx" "$backup_dir/managed/data/web/inc"
+cp -a docker-compose.override.yml "$backup_dir/managed/"
+cp -a data/conf/nginx/site.bulk.custom "$backup_dir/managed/data/conf/nginx/"
+cp -a data/web/inc/vars.local.inc.php "$backup_dir/managed/data/web/inc/"
 container_id=$(docker compose ps -q wismail-bulk-sender)
 if [[ -z "$container_id" ]]; then
   echo "Wismail 容器不存在，停止部署；源码备份：$backup_dir" >&2
