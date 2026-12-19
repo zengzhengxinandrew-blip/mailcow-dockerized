@@ -597,6 +597,11 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
     options = ''.join('<option value="{0}" {1}>{0}</option>'.format(h(x["name"]), 'selected' if x["name"] == category else '') for x in categories)
     category_options = ''.join('<option value="{}">{}</option>'.format(x["id"], h(x["name"])) for x in categories)
     contact_options = ''.join('<option value="{}">{}</option>'.format(x["id"], h(x["email"])) for x in rows if not recycle)
+    if not contact_options:
+        contact_options = '<option value="" selected disabled>暂无可调整联系人，请先添加或导入联系人</option>'
+    if not category_options:
+        category_options = '<option value="" selected disabled>暂无分类，请先创建分类</option>'
+    assign_disabled = ' disabled' if not rows or not categories or recycle else ''
     category_rows = ''.join('''<tr><td>{name}</td><td>{members}{archived}</td><td><form method="post" action="/contacts/categories/rename">{csrf}<input type="hidden" name="id" value="{id}"><input name="name" value="{name}" maxlength="80" required><button type="submit">重命名</button></form><form method="post" action="/contacts/categories/delete">{csrf}<input type="hidden" name="id" value="{id}"><button type="submit" onclick="return confirm('删除分类会移除联系人的这个分类。确定删除？')">删除</button></form></td></tr>'''.format(
         name=h(x["name"]), members=x["members"],
         archived=' <small class="muted">（回收站 {}）</small>'.format(x["archived"]) if x["archived"] else '',
@@ -649,7 +654,7 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
 <div class="task-pagination"><p class="muted">符合条件 {filtered_count} 人 · 第 {page_number}/{pages} 页</p><nav aria-label="联系人列表翻页">{previous_link}{next_link}</nav></div></section>
 <section class="panel" id="contact-categories"><h2>分类管理</h2><p class="muted">联系人数量不含回收站；仍在回收站的成员单独标注。</p><form method="post" action="/contacts/categories/create">{csrf}<label>新分类名称<input name="name" maxlength="80" required></label><button class="button" type="submit">创建分类</button></form>
 <div class="table-wrap"><table><thead><tr><th>分类</th><th>联系人</th><th>操作</th></tr></thead><tbody>{category_rows}</tbody></table></div>
-<h3>调整联系人分类</h3><p class="muted">下方联系人来自当前筛选结果的当前页（最多 200 人）。移除分类不会改变退订、投诉或无效状态。</p><form method="post" action="/contacts/categories/assign">{csrf}<label>联系人<select name="contact_id" required>{contact_options}</select></label><label>分类<select name="category_id" required>{category_options}</select></label><label>操作<select name="action"><option value="add">添加</option><option value="remove">移除</option></select></label><button class="button" type="submit">保存</button></form></section>
+<h3>调整联系人分类</h3><p class="muted">下方联系人来自当前筛选结果的当前页（最多 200 人）。移除分类不会改变退订、投诉或无效状态。</p><form method="post" action="/contacts/categories/assign">{csrf}<label>联系人<select name="contact_id" required{assign_disabled}>{contact_options}</select></label><label>分类<select name="category_id" required{assign_disabled}>{category_options}</select></label><label>操作<select name="action"{assign_disabled}><option value="add">添加</option><option value="remove">移除</option></select></label><button class="button" type="submit"{assign_disabled}>保存</button></form></section>
 <section class="panel" id="contact-merge"><h2>合并两个邮箱的联系人</h2><p>主联系人保留邮箱与已有资料，空字段从次联系人补齐，分类合并；较严格的退订、投诉或无效状态会保留。次联系人归档并保留原记录，无法直接恢复或自动拆分。</p>
 <form method="post" action="/contacts/merge" onsubmit="return confirm('确认将次联系人归档并合并到主联系人？此操作不能自动拆分。')">{csrf}<label>主联系人邮箱<input type="email" name="primary_email" required></label><label>次联系人邮箱<input type="email" name="secondary_email" required></label><button class="button" type="submit">确认合并</button></form></section>'''.format(
         count=count, archived_count=archived_count, alert=alert, success=success, save_notice=save_notice,
@@ -659,6 +664,7 @@ def contacts_page(user, error="", search="", status="", category="", recycle=Fal
         filtered_count=filtered_count, page_number=page_number, pages=pages,
         previous_link=previous_link, next_link=next_link,
         category_options=category_options, contact_options=contact_options,
+        assign_disabled=assign_disabled,
         category_rows=category_rows or '<tr><td colspan="3">还没有分类。</td></tr>',
         items=''.join(items) or '<tr><td colspan="5">暂无联系人</td></tr>',
         **{key: 'selected' if status == key else '' for key in ('subscribed', 'unsubscribed', 'complained', 'invalid')})
