@@ -927,6 +927,9 @@ def campaigns_page(user, values=None, preview=None, error=""):
         categories = db.execute("SELECT name FROM contact_categories WHERE owner_email=? ORDER BY name", (user,)).fetchall()
     template_options = ''.join('<label class="campaign-option"><input type="checkbox" name="template_id" value="{}" {}> {} · v{}</label>'.format(
         row["id"], 'checked' if str(row["id"]) in selected else '', h(row["name"]), row["version"]) for row in templates)
+    quick_template_options = ''.join('<option value="{0}" {1}>{2} · v{3}</option>'.format(
+        row["id"], 'selected' if str(row["id"]) == str(values.get("quick_template_id", "")) else '',
+        h(row["name"]), row["version"]) for row in templates)
     def category_options(key):
         return ''.join('<option value="{0}" {1}>{0}</option>'.format(
             h(row["name"]), 'selected' if row["name"] == values.get(key, "") else '') for row in categories)
@@ -938,7 +941,14 @@ def campaigns_page(user, values=None, preview=None, error=""):
         preview_html = '''<section class="panel"><h2>筛选预览 · {} 位联系人</h2><p>这里只检查并展示前 10 封，不会排队或发送。创建草稿后请在批次页再核对全部邮件。</p>
 <div class="table-wrap"><table><thead><tr><th>收件邮箱</th><th>模板/组</th><th>主题</th></tr></thead><tbody>{}</tbody></table></div></section>'''.format(len(preview), rows)
     alert = '<div class="alert">{}</div>'.format(h(error)) if error else ''
-    content = '''<nav class="back"><a href="/">← 返回批次</a></nav><section class="panel"><h1>创建联系人任务</h1>{alert}
+    content = '''<nav class="back"><a href="/">← 返回批次</a></nav>
+<section class="panel quick-send"><div class="section-heading"><div><div class="eyebrow">推荐</div><h1>快速发送</h1></div><span class="pill">一步启动</span></div>{alert}
+<p>选择一个模板和可选分类，点击“立即发送”即可开始。系统仍会自动排除退订、投诉、无效、回收站和不再联系名单，并使用当前账号已验证的 SMTP 授权。</p>
+<form method="post" action="/campaigns"><input type="hidden" name="csrf" value="{csrf_value}"><label>批次名称（可选）</label><input name="quick_name" maxlength="120" value="{quick_name}" placeholder="留空自动生成名称">
+<label>邮件模板</label><select name="quick_template_id" required><option value="">请选择模板</option>{quick_templates}</select>
+<label>联系人分类（可选）</label><select name="quick_category"><option value="">全部可发送联系人</option>{quick_categories}</select>
+<div class="actions"><button class="button" type="submit" name="mode" value="quick">立即发送</button><span class="muted">按服务器最短安全间隔发送，不启用跟踪。</span></div></form></section>
+<details class="advanced-campaign"><summary>高级筛选、A/B 对比与预览</summary><section class="panel"><h2>创建联系人任务</h2>{alert}
 <p>仅选取当前账号下可发送、未删除且未退订的联系人；同一个邮箱在一个批次中只出现一次。普通多模板任务按下方显示顺序逐封轮流使用，创建时固定模板版本和正文。</p>
 <form method="post" action="/campaigns">{csrf}<label>批次名称</label><input name="name" maxlength="120" value="{name}" required>
 <h2>邮件模板</h2><p class="muted">选择 1 至 5 个；请先在“邮件模板”中保存模板。</p><div class="campaign-options">{templates}</div>
@@ -951,8 +961,10 @@ def campaigns_page(user, values=None, preview=None, error=""):
 <label>最近观测到打开（天，0 为不限）<input type="number" name="opened_days" min="0" max="365" value="{opened_days}"></label>
 <label>最近观测到点击（天，0 为不限）<input type="number" name="clicked_days" min="0" max="365" value="{clicked_days}"></label></div>
 <p class="muted">系统始终排除退订、投诉、无效、回收站和不再联系名单。这里的“已提交”指 SMTP 接受过该邮箱的邮件，不代表最终投递。</p>
-<div class="actions"><button class="button secondary" type="submit" name="mode" value="preview">预览筛选</button><button class="button" type="submit" name="mode" value="create">创建待确认批次</button></div></form></section>{preview}'''.format(
-        alert=alert, csrf=csrf(user), name=h(values.get("name", "")), templates=template_options or '<p>还没有模板。请先创建邮件模板。</p>',
+<div class="actions"><button class="button secondary" type="submit" name="mode" value="preview">预览筛选</button><button class="button" type="submit" name="mode" value="create">创建待确认批次</button></div></form></section></details>{preview}'''.format(
+        alert=alert, csrf=csrf(user), csrf_value=h(CSRF_TOKEN), quick_name=h(values.get("quick_name", "")),
+        quick_templates=quick_template_options or '<option value="">还没有模板，请先创建</option>',
+        quick_categories=category_options("quick_category"), name=h(values.get("name", "")), templates=template_options or '<p>还没有模板。请先创建邮件模板。</p>',
         include_categories=category_options("include_category"), exclude_categories=category_options("exclude_category"),
         email_contains=h(values.get("email_contains", "")), email_excludes=h(values.get("email_excludes", "")),
         exclude_sent_days=h(values.get("exclude_sent_days", "0")),
@@ -1017,6 +1029,10 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
                          ("opened", "观测打开"), ("clicked", "观测点击"),
                          ("failed", "失败或待核对"), ("suppressed", "不再联系"),
                          ("bounced", "检测到退信"), ("replied", "检测到回复")))
+    completion = ''
+    if batch["state"] == "completed":
+        completion = '''<section class="success-banner" role="status"><strong>已经发送完成</strong><span>本批次共处理 {total} 封：SMTP 已接受 {submitted} 封，失败或需人工核对 {failed} 封。</span></section>'''.format(
+            total=stats["total"], submitted=stats["submitted"], failed=stats["failed"])
     row_html = []
     for row in rows:
         status = STATUS.get(row["status"], row["status"])
@@ -1072,7 +1088,7 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
             title='A/B 对比' if batch["ab_mode"] else '轮用模板结果', intro=intro,
             guidance=guidance, rows=template_rows)
     content = '''<nav class="back"><a href="/">← 返回批次列表</a></nav><section class="batch-head"><div><div class="eyebrow">批次 #{id} · {source} · {state}</div><h1>{name}</h1><p class="muted">创建于 {created} · 发件账号 {sender}{tracking_state}</p></div><a class="text-link" href="/batches/{id}/export.csv">导出明细 CSV ↗</a></section>
-{alert}<section class="stats">{stats}</section>{flow}{controls}{copy_controls}{template_summary}<section class="list-section"><div class="section-heading"><h2>逐封结果</h2><span class="muted">已提交表示发信服务器已接受，不代表进入收件箱。</span></div>
+{alert}{completion}<section class="stats">{stats}</section>{flow}{controls}{copy_controls}{template_summary}<section class="list-section"><div class="section-heading"><h2>逐封结果</h2><span class="muted">已提交表示发信服务器已接受，不代表进入收件箱。</span></div>
 <div class="table-wrap"><table><thead><tr><th>行</th><th>邮件</th><th>状态</th><th>计划时间</th><th>提交时间</th><th>原因</th></tr></thead><tbody>{rows}</tbody></table></div></section>
 <section class="list-section"><div class="section-heading"><h2>发送日志</h2><a class="text-link" href="/batches/{id}/events.csv">导出全部日志 CSV ↗</a></div><p class="muted">显示最近 30 条；部署此功能后产生的新事件才会记录。SMTP 返回码及建议仅供排查，具体原因以服务器返回信息为准。</p>
 <div class="table-wrap"><table><thead><tr><th>时间</th><th>行</th><th>事件</th><th>SMTP 码</th><th>详情</th><th>建议</th></tr></thead><tbody>{events}</tbody></table></div></section>'''.format(
@@ -1080,7 +1096,7 @@ def batch_page(batch_id, error="", user="__legacy_admin__"):
         source="模板群发" if batch["source_kind"] == "template" else "表格批量发送",
         created=local_time(batch["created_at"]), sender=h(account["SMTP_FROM"] if account else "未配置"),
         tracking_state=h(tracking_state + reply_state + hourly_state),
-        alert=alert, stats=stat_html, flow=batch_flow_html(batch, rows),
+        alert=alert, completion=completion, stats=stat_html, flow=batch_flow_html(batch, rows),
         controls=controls, copy_controls=copy_controls,
         template_summary=template_summary, rows="".join(row_html),
         events=event_rows or '<tr><td colspan="6">暂无新日志，既有邮件仍可查看逐封状态。</td></tr>')
@@ -2024,12 +2040,34 @@ class Handler(BaseHTTPRequestHandler):
                            "email_excludes", "exclude_sent_days", "opened_days", "clicked_days")}
                 values["template_ids"] = form.getlist("template_id")
                 values["ab_mode"] = form.getfirst("ab_mode", "")
+                values["quick_name"] = form.getfirst("quick_name", "")
+                values["quick_template_id"] = form.getfirst("quick_template_id", "")
+                values["quick_category"] = form.getfirst("quick_category", "")
                 try:
-                    if form.getfirst("mode", "") == "preview":
+                    mode = form.getfirst("mode", "")
+                    if mode == "quick":
+                        account = mailbox_settings(DB_PATH, self.current_user, SETTINGS)
+                        if not account or not all(account.get(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")):
+                            raise ValueError("请先在“发件账号管理”中配置 SMTP 应用密码")
+                        try:
+                            quick_template_id = int(values["quick_template_id"])
+                        except (TypeError, ValueError):
+                            raise ValueError("请选择一个邮件模板")
+                        quick_name = values["quick_name"].strip()
+                        if not quick_name:
+                            quick_name = "快速发送 " + (utcnow() + dt.timedelta(
+                                hours=int(SETTINGS["UTC_OFFSET_HOURS"]))).strftime("%Y-%m-%d %H:%M")
+                        batch_id = create_contact_campaign(DB_PATH, self.current_user, quick_name,
+                                                           quick_template_id, values["quick_category"].strip())
+                        schedule_batch(DB_PATH, batch_id, "now", int(SETTINGS["MIN_INTERVAL_SECONDS"]),
+                                       int(SETTINGS["UTC_OFFSET_HOURS"]), False, False, "",
+                                       account["SMTP_FROM"], None, [account["SMTP_FROM"]])
+                        self._redirect("/batches/{}".format(batch_id))
+                    elif mode == "preview":
                         messages = prepare_contact_campaign(DB_PATH, self.current_user,
                                                             values["template_ids"], values)
                         self._send(200, campaigns_page(self.current_user, values, messages))
-                    elif form.getfirst("mode", "") == "create":
+                    elif mode == "create":
                         batch_id = create_contact_campaign(DB_PATH, self.current_user,
                                                            values["name"], values["template_ids"], filters=values)
                         self._redirect("/batches/{}".format(batch_id))
@@ -2210,6 +2248,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/account") and oauth_login.configured(SETTINGS):
                 self._send(400, account_page(self.current_user, str(exc)))
+                return
+            if path == "/campaigns":
+                self._send(400, campaigns_page(self.current_user, values if "values" in locals() else {}, error=str(exc)))
                 return
             match = re.match(r"^/batches/(\d+)/", path)
             rendered = batch_page(int(match.group(1)), str(exc), self.current_user) if match else dashboard(str(exc), self.current_user)

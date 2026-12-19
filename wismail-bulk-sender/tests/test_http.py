@@ -729,6 +729,34 @@ class HttpFlowTests(unittest.TestCase):
         self.assertEqual([(row["subject"], row["status"]) for row in rows],
                          [("Subject A", "draft"), ("Subject B", "draft")])
 
+    def test_quick_campaign_starts_immediately_and_shows_completion(self):
+        owner = "__legacy_admin__"
+        core.save_contact(server.DB_PATH, owner, {"email": "buyer@example.com", "name": "Buyer"})
+        template, _ = core.save_template(server.DB_PATH, owner, "快速模板", "Hello {{姓名}}", "Text {{姓名}}")
+        account = {"SMTP_HOST": "smtp.example.test", "SMTP_USER": "sender@example.test",
+                   "SMTP_PASSWORD": "test-secret", "SMTP_FROM": "sender@example.test"}
+        form = {"csrf": server.CSRF_TOKEN, "mode": "quick", "quick_template_id": str(template),
+                "quick_category": ""}
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        with mock.patch.object(server, "mailbox_settings", return_value=account):
+            status, response_headers, _ = self.request("POST", "/campaigns", urlencode(form), headers)
+        self.assertEqual((status, response_headers["Location"]), (303, "/batches/1"))
+        with core.connect(server.DB_PATH) as db:
+            batch = db.execute("SELECT name,state,interval_seconds FROM batches WHERE id=1").fetchone()
+            message = db.execute("SELECT status,sender_email FROM messages WHERE batch_id=1").fetchone()
+        self.assertTrue(batch["name"].startswith("快速发送 "))
+        self.assertEqual(batch["state"], "active")
+        self.assertGreaterEqual(batch["interval_seconds"], 20)
+        self.assertEqual((message["status"], message["sender_email"]), ("queued", "sender@example.test"))
+        with core.connect(server.DB_PATH) as db:
+            db.execute("UPDATE batches SET state='completed' WHERE id=1")
+            db.execute("UPDATE messages SET status='submitted',submitted_at=? WHERE batch_id=1",
+                       (core.iso(core.utcnow()),))
+        status, _, page = self.request("GET", "/batches/1")
+        self.assertEqual(status, 200)
+        self.assertIn("已经发送完成".encode("utf-8"), page)
+        self.assertIn("SMTP 已接受 1 封".encode("utf-8"), page)
+
     def test_ab_preview_and_creation_keep_same_groups_without_sending(self):
         owner = "__legacy_admin__"
         for number in range(4):
