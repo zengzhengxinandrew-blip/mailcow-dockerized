@@ -142,8 +142,9 @@ if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='template
 PY
 echo "Wismail 备份完成：$backup_dir"
 
-# The feature branch must never replace mailcow's PHP, templates, or core config.
-# Those files are updated only by the master deployment.
+# The feature branch updates only the explicitly reviewed Wismail integration
+# files below; the two ACL PHP files are included because this branch owns
+# their compatibility repair and reloads PHP-FPM after replacing them.
 paths=(
   wismail-bulk-sender
   docker-compose.override.yml
