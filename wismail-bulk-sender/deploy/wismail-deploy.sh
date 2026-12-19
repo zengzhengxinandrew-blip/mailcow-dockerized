@@ -18,6 +18,9 @@ rollback_private_env_on_error() {
   if [[ "$status" -ne 0 && "$restore_private_env" -eq 1 ]]; then
     if cp -a "$backup_dir/source/." "$BASE/wismail-bulk-sender/"; then
       echo "已从部署备份恢复 Wismail 源码和私有配置：$backup_dir" >&2
+      if [[ -d "$backup_dir/php" ]]; then
+        cp -a "$backup_dir/php/." "$BASE/data/web/inc/"
+      fi
       if [[ "$container_recreated" -eq 1 ]]; then
         docker compose build wismail-bulk-sender &&
           docker compose up -d --force-recreate wismail-bulk-sender ||
@@ -78,7 +81,7 @@ fi
 # match the last successfully deployed revision before they can be replaced.
 while IFS= read -r -d '' path; do
   case "$path" in
-    wismail-bulk-sender/*|docker-compose.override.yml|data/conf/nginx/site.bulk.custom|data/web/inc/vars.local.inc.php) ;;
+    wismail-bulk-sender/*|docker-compose.override.yml|data/conf/nginx/site.bulk.custom|data/web/inc/vars.local.inc.php|data/web/inc/functions.acl.inc.php|data/web/inc/init_db.inc.php) ;;
     *) echo "服务器存在非 Wismail 文件改动：$path" >&2; exit 1 ;;
   esac
   if [[ -z "$OLD_REV" ]] || ! git cat-file -e "$OLD_REV:$path" 2>/dev/null ||
@@ -96,6 +99,8 @@ fi
 backup_dir=$(mktemp -d "$BACKUP_ROOT/wismail-$(date +%Y%m%d-%H%M%S)-XXXXXX")
 chmod 700 "$backup_dir"
 cp -a wismail-bulk-sender "$backup_dir/source"
+install -d -m 700 "$backup_dir/php"
+cp -a data/web/inc/functions.acl.inc.php data/web/inc/init_db.inc.php "$backup_dir/php/"
 container_id=$(docker compose ps -q wismail-bulk-sender)
 if [[ -z "$container_id" ]]; then
   echo "Wismail 容器不存在，停止部署；源码备份：$backup_dir" >&2
@@ -144,6 +149,8 @@ paths=(
   docker-compose.override.yml
   data/conf/nginx/site.bulk.custom
   data/web/inc/vars.local.inc.php
+  data/web/inc/functions.acl.inc.php
+  data/web/inc/init_db.inc.php
 )
 for path in "${paths[@]}"; do
   git cat-file -e "FETCH_HEAD:$path"
